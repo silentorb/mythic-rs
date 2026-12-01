@@ -1,0 +1,9 @@
+[package]
+name = "mythic_dice"
+description = "Seeded RNG (Dice) and pseudo-random helpers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+rand = { workspace = true }

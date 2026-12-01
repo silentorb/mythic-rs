@@ -1,0 +1,18 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/mythic_math",
+    "crates/mythic_dice",
+    "crates/mythic_distribution",
+    "crates/mythic_resourceful",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+# Add a sibling crate here when another workspace crate depends on it.
+mythic_dice = { path = "crates/mythic_dice" }
+rand = "0.8"

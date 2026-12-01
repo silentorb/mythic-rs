@@ -1,0 +1,9 @@
+[package]
+name = "mythic_distribution"
+description = "Shuffle and selection helpers over Dice"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+mythic_dice = { workspace = true }

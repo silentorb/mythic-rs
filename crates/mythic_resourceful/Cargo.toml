@@ -1,0 +1,6 @@
+[package]
+name = "mythic_resourceful"
+description = "Data-defined f64 attributes and bounded resources with derived modifiers (Resourceful port)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
