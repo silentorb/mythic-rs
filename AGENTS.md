@@ -42,4 +42,4 @@ The Unreal **Mythic** plugins (in the marloth workspace: `unreal-marloth-plugins
 cargo test
 ```
 
-In the marloth agent container, run it in a toolchain service: `scripts/run -C /opt/mythic-rs marloth cargo test` (from `/opt/marloth`).
+In silentorb-workbench, run it in the Marloth Godot toolchain service: `scripts/run -C ../mythic-rs marloth-godot cargo test` (from the workbench root).
