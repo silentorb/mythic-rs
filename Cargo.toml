@@ -5,6 +5,8 @@ members = [
     "crates/mythic_dice",
     "crates/mythic_distribution",
     "crates/mythic_resourceful",
+    "crates/mythic_nav",
+    "crates/mythic_sim",
 ]
 
 [workspace.package]
@@ -15,4 +17,9 @@ license = "MIT OR Apache-2.0"
 [workspace.dependencies]
 # Add a sibling crate here when another workspace crate depends on it.
 mythic_dice = { path = "crates/mythic_dice" }
+mythic_resourceful = { path = "crates/mythic_resourceful" }
+mythic_nav = { path = "crates/mythic_nav" }
 rand = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+cc = "1"

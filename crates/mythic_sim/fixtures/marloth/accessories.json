@@ -1,0 +1,77 @@
+{
+    "accessories": [
+        {
+            "id": "haste",
+            "tags": ["buff"],
+            "on_duplicate": "extend",
+            "description": "+50% walk speed.",
+            "effects": [
+                { "trigger": "passive", "kind": "modifier", "stat": "walk_speed", "op": "percent", "amount": 50 }
+            ]
+        },
+        {
+            "id": "dash",
+            "tags": ["ability"],
+            "description": "Primary action: spend stamina for a short burst of haste.",
+            "effects": [
+                {
+                    "trigger": "primary", "kind": "add_accessory", "accessory": "haste", "duration": 3.0,
+                    "cost": [ { "resource": "stamina", "amount": 30 } ],
+                    "cooldown": 5.0
+                }
+            ]
+        },
+        {
+            "id": "sword",
+            "tags": ["weapon"],
+            "description": "Primary action: a horizontal slash across a 120° arc.",
+            "effects": [
+                { "trigger": "primary", "kind": "melee", "damage": 25, "range": 2.0, "arc": 120, "cooldown": 0.5 }
+            ]
+        },
+        {
+            "id": "missile_wand",
+            "tags": ["weapon"],
+            "description": "Primary action: spend stamina to launch a missile.",
+            "effects": [
+                {
+                    "trigger": "primary", "kind": "missile", "damage": 20, "speed": 20, "range": 40,
+                    "cost": [ { "resource": "stamina", "amount": 10 } ],
+                    "cooldown": 0.4
+                }
+            ]
+        },
+        {
+            "id": "claws",
+            "tags": ["weapon"],
+            "description": "Primary action: a monster's melee swipe.",
+            "effects": [
+                { "trigger": "primary", "kind": "melee", "damage": 10, "range": 1.8, "cooldown": 1.0 }
+            ]
+        },
+        {
+            "id": "spit",
+            "tags": ["weapon"],
+            "description": "Primary action: a monster's slow missile.",
+            "effects": [
+                { "trigger": "primary", "kind": "missile", "damage": 8, "speed": 12, "range": 25, "cooldown": 1.5 }
+            ]
+        },
+        {
+            "id": "stamina_regen",
+            "tags": ["trait"],
+            "description": "Regenerates stamina over time.",
+            "effects": [
+                { "trigger": "tick", "kind": "resource_rate", "resource": "stamina", "per_second": 10 }
+            ]
+        },
+        {
+            "id": "plodding",
+            "tags": ["trait"],
+            "description": "-40% walk speed.",
+            "effects": [
+                { "trigger": "passive", "kind": "modifier", "stat": "walk_speed", "op": "percent", "amount": -40 }
+            ]
+        }
+    ]
+}

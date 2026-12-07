@@ -1,0 +1,14 @@
+{
+    "stats": [
+        { "key": "walk_speed", "kind": "attribute", "default": 5.0, "description": "Horizontal walk speed, m/s." },
+        { "key": "jump_velocity", "kind": "attribute", "default": 4.5, "description": "Upward velocity set on jump, m/s." },
+        { "key": "strafe_speed", "kind": "attribute", "default": 1.0, "description": "Multiplier on sideways movement." },
+        { "key": "backward_speed", "kind": "attribute", "default": 1.0, "description": "Multiplier on backward movement." },
+        { "key": "armor", "kind": "attribute", "default": 0.0 },
+        { "key": "health_max", "kind": "attribute", "default": 100.0 },
+        { "key": "stamina_max", "kind": "attribute", "default": 100.0 },
+        { "key": "health", "kind": "resource", "max": "health_max" },
+        { "key": "stamina", "kind": "resource", "max": "stamina_max" },
+        { "key": "gold", "kind": "resource" }
+    ]
+}

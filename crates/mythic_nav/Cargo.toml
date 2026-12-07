@@ -1,0 +1,11 @@
+[package]
+name = "mythic_nav"
+version.workspace = true
+edition.workspace = true
+description = "Upstream Recast/Detour/DetourCrowd behind a thin C shim, in sim space (RH Z-up)"
+license.workspace = true
+
+[dependencies]
+
+[build-dependencies]
+cc = { workspace = true }

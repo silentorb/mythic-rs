@@ -1,0 +1,6 @@
+{
+    "factions": ["player", "monsters"],
+    "relationships": [
+        { "first": "player", "second": "monsters", "type": "enemy" }
+    ]
+}

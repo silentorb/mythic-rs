@@ -1,0 +1,12 @@
+[package]
+name = "mythic_sim"
+version.workspace = true
+edition.workspace = true
+description = "Authoritative in-process simulation for first-person ARPGs (transitional single crate; see docs/overview.md)"
+license.workspace = true
+
+[dependencies]
+mythic_nav = { workspace = true }
+mythic_resourceful = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }

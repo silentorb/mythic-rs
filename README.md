@@ -12,6 +12,8 @@ The libraries are engine-agnostic. They have no Godot or Unreal APIs, and hosts 
 | [`mythic_dice`](crates/mythic_dice) | Seeded RNG (`Dice`) and pseudo-random helpers |
 | [`mythic_distribution`](crates/mythic_distribution) | Shuffle and ordered selection over `Dice` |
 | [`mythic_resourceful`](crates/mythic_resourceful) | Data-defined `f64` attributes and bounded resources with derived modifiers |
+| [`mythic_nav`](crates/mythic_nav) | Recast/Detour/DetourCrowd navmesh and crowd in sim space (needs `RECAST_ROOT`) |
+| [`mythic_sim`](crates/mythic_sim) | The ARPG simulation: characters, bodies, controllers, locomotion, accessories, combat, factions, AI |
 
 There is no umbrella `mythic` crate. Depend on the crates you need.
 
@@ -24,11 +26,11 @@ The crates are not published to crates.io. Consumers check out this repo next to
 mythic_dice = { path = "../mythic-rs/crates/mythic_dice" }
 ```
 
-Current consumers: **margen** (world generation) and **marloth** (`marloth_sim`).
+Current consumers: **margen** (world generation) and **marloth** (`marloth_ffi`, on `mythic_sim`).
 
 ## Build
 
-Requires a Rust toolchain, or use the repo's own image in [`docker/mythic-rs/`](docker/mythic-rs/Dockerfile).
+Requires a Rust toolchain, a C++17 compiler and recastnavigation sources at `RECAST_ROOT` (for `mythic_nav`), or use the repo's own image in [`docker/mythic-rs/`](docker/mythic-rs/Dockerfile), which has all three.
 
 ```bash
 cargo test

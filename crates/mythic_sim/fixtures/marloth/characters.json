@@ -1,0 +1,28 @@
+{
+    "characters": [
+        {
+            "id": "player",
+            "faction": "player",
+            "resources": { "gold": 0.0 },
+            "slots": ["sword", "missile_wand", "dash"],
+            "accessories": ["stamina_regen"]
+        },
+        {
+            "id": "wanderer",
+            "faction": "monsters",
+            "accessories": ["plodding", "claws"],
+            "ai": { "combatant": true }
+        },
+        {
+            "id": "spitter",
+            "faction": "monsters",
+            "accessories": ["plodding", "spit", "claws"],
+            "ai": { "combatant": true }
+        },
+        {
+            "id": "skittish",
+            "faction": "monsters",
+            "accessories": ["plodding"]
+        }
+    ]
+}

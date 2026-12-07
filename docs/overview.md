@@ -12,6 +12,7 @@ Mythic is expanding from a thin set of general utilities into a specialized, hig
 - **Source of the core.** Most of Marloth Rogue's game code (`marloth_sim` and the other crates under its `native/`) is expected to move here over time, as genre-level crates. CompuQuest is built on those crates rather than on a copy of Marloth's code.
 - **Still engine-agnostic.** The crates keep to Rust with no engine APIs. Where shared Godot-side glue (GDExtension, scenes) should live is not decided yet; today it stays in each game.
 - **Same crate policy.** Moved code is split into focused crates by concern, with no umbrella or facade crate, and anything setting-specific stays behind as data or game code.
+- **First move (done).** Marloth Rogue's Godot-independent Rust crates came over as `mythic_nav` and `mythic_sim`. `mythic_sim` moved whole, as a transitional single crate: its modules depend on each other in cycles, so splitting it (for example world records, combat, AI, accessories) needs a design pass of its own. Marloth's `marloth_automation` and `marloth_ffi` stayed, because they are bound to Godot (playbooks drive Godot through a callback table, and the C ABI serves the GDExtension). Marloth Rogue's feature docs still describe the sim (`docs/technical/features/`); the code links to them.
 
 ## History
 
@@ -35,6 +36,8 @@ Each Unreal module becomes at least one Cargo crate. **MythicSimulation** was al
 | `mythic_math` | MythicSimulation | `Vector2i`, `Vector3i`, `Vector2`, `Vector3` (`f32`) |
 | `mythic_dice` | MythicSimulation | `Dice`, `get_static_dice`, `psuedorandom` (`StdRng`, not bit-identical to C++ `std::mt19937`) |
 | `mythic_distribution` | MythicSimulation | `shuffle_vec`, `select_many_ordered` (depends on `mythic_dice`) |
+| `mythic_nav` | — (Marloth Rogue `marloth_nav`) | Upstream recastnavigation (Recast, Detour, DetourCrowd) compiled from `RECAST_ROOT` by `cc`, behind a thin C shim. Safe sim-space (right-handed Z-up) `NavMesh` and crowd; `to_recast` / `from_recast` convert to Recast's Y-up. |
+| `mythic_sim` | — (Marloth Rogue `marloth_sim`) | The ARPG simulation: plain-data records in a `World` (players, characters, bodies, controllers), possession, locomotion, accessories, combat (attacks, missiles, damage, death and respawn), factions, AI (knowledge, decision, actuation, steering) and the navigation resource, with definitions loaded from host-supplied JSON. Hit detection is asked of the host through `services`. Tests use a fixture snapshot of Marloth's data (`fixtures/marloth/`). **Transitional:** one crate until it is split by concern (see [Direction](#direction)). |
 | `mythic_resourceful` | Resourceful | `StatRegistry` built from caller data. Attributes are unbounded. Resources are clamped to `[0, max]`, where max is an attribute or absent. Each owner has a `StatBlock`. Modifiers combine as a pure fold, `(base + Σ add) × (1 + Σ percent / 100)`. Also `modify_resource`/`set_resource` returning `ResourceChange`, and atomic `can_pay`/`pay`. All values are `f64`, and NaN/∞ are rejected. No serde, no game stat names. |
 
 The inline/fixed SmallVector containers from the C++ code are **not** reimplemented. Callers use `Vec` or arrays unless size semantics prove load-bearing.
@@ -44,7 +47,7 @@ The inline/fixed SmallVector containers from the C++ code are **not** reimplemen
 | Repo | Uses |
 |------|------|
 | margen | `mythic_math`, `mythic_dice`, `mythic_distribution` (generation pipeline, `margen_ffi`) |
-| marloth | `mythic_resourceful` (`marloth_sim` character stats and accessories) |
+| marloth | `mythic_sim` (through `marloth_ffi`, its C ABI for Godot), which brings `mythic_nav` and `mythic_resourceful` |
 | compuquest-godot | Planned: the same core as marloth (see [Direction](#direction)) |
 
 ## Not ported yet

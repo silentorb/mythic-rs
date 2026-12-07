@@ -2,7 +2,7 @@
 
 ## Project
 
-**Mythic** is a suite of focused, engine-agnostic **Rust** libraries that add high-level game functionality on top of existing game engines. This repo has no Godot or Unreal APIs and no C ABI of its own. Hosts either use the crates directly (marloth's `marloth_sim`) or wrap them in their own C ABI (margen's `margen_ffi`).
+**Mythic** is a suite of focused, engine-agnostic **Rust** libraries that add high-level game functionality on top of existing game engines. This repo has no Godot or Unreal APIs and no C ABI of its own. Hosts wrap the crates in their own C ABI (marloth's `marloth_ffi`, margen's `margen_ffi`).
 
 The name dates back to the author's earlier, self-built game engines. See [docs/overview.md](docs/overview.md).
 
@@ -14,21 +14,23 @@ The name dates back to the author's earlier, self-built game engines. See [docs/
 | `mythic_dice` | Seeded RNG (`Dice`), `psuedorandom` |
 | `mythic_distribution` | `shuffle_vec`, `select_many_ordered` over `Dice` |
 | `mythic_resourceful` | Attributes, bounded resources, modifier fold, payment (`f64`) |
+| `mythic_nav` | Upstream Recast/Detour/DetourCrowd (C++ from `RECAST_ROOT`, built by `cc`) behind a thin C shim; sim-space (Z-up) navmesh + crowd |
+| `mythic_sim` | The ARPG simulation moved from Marloth Rogue (`marloth_sim`): world records, possession, locomotion, accessories, combat, factions, AI, navigation resource, data-defined definitions. **Transitional single crate** (see Crate policy) |
 
 ## Consumers
 
 Sibling repos take Cargo **path** dependencies on `../mythic-rs/crates/<crate>`:
 
 - **margen**: world generation (`mythic_math`, `mythic_dice`, `mythic_distribution`)
-- **marloth**: `native/crates/marloth_sim` (`mythic_resourceful`)
+- **marloth**: `native/crates/marloth_ffi` (`mythic_sim`, which brings `mythic_nav` and `mythic_resourceful`)
 - **compuquest-godot** (planned): built on the same core as marloth
 
-Changing a public API here can break both. Before declaring work done, run `cargo test` here **and** in each consumer whose dependencies you touched (margen: `cargo test`; marloth: `cargo test` in `native/`).
+Changing a public API here can break both. Before declaring work done, run `cargo test` here **and** in each consumer whose dependencies you touched (margen: `cargo test`; marloth: `cargo test` in `native/`, and for `mythic_sim` / `mythic_nav` changes also its functional tests and Windows build, as its workspace says).
 
 ## Conventions
 
 - **Rust style:** [docs/rust-style.md](docs/rust-style.md): plain data, free functions, flat steps, `Result` for expected failures.
-- **Crate policy:** many small crates. Each Unreal module becomes at least one crate, and catch-alls such as MythicSimulation are split by concern. **Forbidden:** umbrella or facade crates (`mythic`, `mythic_simulation`).
+- **Crate policy:** many small crates. Each Unreal module becomes at least one crate, and catch-alls such as MythicSimulation are split by concern. **Forbidden:** umbrella or facade crates (`mythic`, `mythic_simulation`). **Transitional exception:** `mythic_sim` arrived whole from Marloth Rogue and is still one crate with cyclic module dependencies (`records` ↔ `ai` / `combat` ↔ `definitions`). Split it by concern in follow-up plans; don't grow it into a facade, and put new, separable systems in their own crates.
 - **Genre-specific, game-agnostic:** core first-person ARPG gameplay (the rules and systems both games share) belongs here. Setting and content don't: no game-specific names, data or tuning. Callers provide definitions as data, and each game repo keeps only what is specific to its setting and content.
 - **Numbers:** prefer `f64` for game quantities (stats, resources, rates). Don't add integer fixed-point.
 - **Dependencies:** declare third-party versions and inter-crate paths (only for crates something here depends on) in the root `[workspace.dependencies]`, and use `{ workspace = true }` in crates. Keep third-party dependencies minimal.
@@ -45,4 +47,4 @@ The Unreal **Mythic** plugins (in the marloth workspace: `unreal-marloth-plugins
 cargo test
 ```
 
-mythic-rs has its own toolchain image, [`docker/mythic-rs/`](docker/mythic-rs/Dockerfile) (stable Rust with clippy and rustfmt, nothing engine- or game-specific). In silentorb-workbench it runs as the `mythic-rs` service: `scripts/run -C ../mythic-rs mythic-rs cargo test` (from the workbench root). That is this repo's full verify; consumers then verify in their own images (margen and marloth: `cargo test` in `marloth-godot`). The service builds into a volume (`CARGO_TARGET_DIR`), not `target/`.
+mythic-rs has its own toolchain image, [`docker/mythic-rs/`](docker/mythic-rs/Dockerfile) (stable Rust with clippy and rustfmt, nothing engine- or game-specific). In silentorb-workbench it runs as the `mythic-rs` service: `scripts/run -C ../mythic-rs mythic-rs cargo test` (from the workbench root). That, plus a clean `cargo clippy --all-targets`, is this repo's full verify; consumers then verify in their own images (margen and marloth: `cargo test` in `marloth-godot`). The service builds into a volume (`CARGO_TARGET_DIR`), not `target/`.
