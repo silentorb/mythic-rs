@@ -58,12 +58,18 @@ pub struct Vector2 {
 }
 
 impl Vector2 {
+	pub const ZERO: Vector2 = Vector2 { x: 0.0, y: 0.0 };
+
 	pub const fn new(x: f32, y: f32) -> Self {
 		Self { x, y }
 	}
 
 	pub const fn zero() -> Self {
 		Self { x: 0.0, y: 0.0 }
+	}
+
+	pub fn length_squared(self) -> f32 {
+		self.x * self.x + self.y * self.y
 	}
 }
 

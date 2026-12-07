@@ -1,0 +1,14 @@
+[package]
+name = "mythic_world"
+version.workspace = true
+edition.workspace = true
+description = "The plain-data simulation world: players, characters, bodies, controllers, missiles, events and errors"
+license.workspace = true
+
+[dependencies]
+mythic_ai = { workspace = true }
+mythic_definitions = { workspace = true }
+mythic_factions = { workspace = true }
+mythic_ids = { workspace = true }
+mythic_math = { workspace = true }
+mythic_resourceful = { workspace = true }

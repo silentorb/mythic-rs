@@ -1,0 +1,18 @@
+[package]
+name = "mythic_combat"
+version.workspace = true
+edition.workspace = true
+description = "Combat: attacks, missiles, damage, death and respawn, and the host physics-query protocol"
+license.workspace = true
+
+[dependencies]
+mythic_characters = { workspace = true }
+mythic_definitions = { workspace = true }
+mythic_factions = { workspace = true }
+mythic_ids = { workspace = true }
+mythic_math = { workspace = true }
+mythic_resourceful = { workspace = true }
+mythic_world = { workspace = true }
+
+[dev-dependencies]
+mythic_definitions = { workspace = true, features = ["fixtures"] }

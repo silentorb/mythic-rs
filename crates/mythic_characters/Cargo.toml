@@ -1,0 +1,19 @@
+[package]
+name = "mythic_characters"
+version.workspace = true
+edition.workspace = true
+description = "Character rules: lifecycle, possession, stat operations, locomotion, intent and steering"
+license.workspace = true
+
+[dependencies]
+mythic_accessories = { workspace = true }
+mythic_ai = { workspace = true }
+mythic_definitions = { workspace = true }
+mythic_ids = { workspace = true }
+mythic_math = { workspace = true }
+mythic_resourceful = { workspace = true }
+mythic_world = { workspace = true }
+
+[dev-dependencies]
+mythic_data = { workspace = true }
+mythic_definitions = { workspace = true, features = ["fixtures"] }

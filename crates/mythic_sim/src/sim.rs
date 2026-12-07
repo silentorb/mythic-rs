@@ -3,26 +3,28 @@
 //! attacks, crowd update, steering) → missiles → intents → velocities → commands,
 //! queries and events out.
 
-use crate::accessories::{self, Action, UseOutcome};
-use crate::accessory_definitions::EffectKind;
-use crate::ai::{ActionRequest, AttackOption};
-use crate::combat::{self, attacks, life};
-use crate::events::{ActivationKind, SimEvent};
-use crate::ids::AccessoryId;
-use crate::records::{Life, SLOT_COUNT};
-use crate::services::{PhysicsQuery, PhysicsResult, Purpose};
+use mythic_accessories::{self as accessories, Action, UseOutcome};
+use mythic_definitions::accessories::EffectKind;
+use mythic_ai::{ActionRequest, AttackOption};
+use mythic_combat::{self as combat, attacks, life};
+use mythic_world::events::{ActivationKind, SimEvent};
+use mythic_ids::AccessoryId;
+use mythic_world::{Life};
+use mythic_definitions::SLOT_COUNT;
+use mythic_combat::services::{PhysicsQuery, PhysicsResult, Purpose};
 use mythic_resourceful::{can_pay, resource_max, resource_value, stat_id};
-use crate::ai::schedule::{due_thinkers, first_think_tick, MAX_THINKS_PER_STEP, THINK_INTERVAL_TICKS};
-use crate::ai::steering::steer;
-use crate::ai::{self, Observed, Observer, ThinkContext};
-use crate::definitions::{character_definition, load_definitions, DataDocument, DefinitionError, Definitions};
-use crate::error::SimError;
-use crate::ids::{BodyId, CharacterId, ControllerId};
-use crate::intent::{self, MoveIntent, PlayerInput};
-use crate::locomotion::{next_velocity, LocomotionParams};
-use crate::math::Vec3;
+use mythic_ai::schedule::{due_thinkers, first_think_tick, MAX_THINKS_PER_STEP, THINK_INTERVAL_TICKS};
+use mythic_characters::steering::steer;
+use mythic_ai::{self as ai, Observed, Observer, ThinkContext};
+use mythic_definitions::{character_definition, load_definitions, Definitions};
+use mythic_data::{DataDocument, DefinitionError};
+use mythic_world::error::SimError;
+use mythic_ids::{BodyId, CharacterId, ControllerId};
+use mythic_characters::intent::{self as intent, MoveIntent, PlayerInput};
+use mythic_characters::locomotion::{next_velocity, LocomotionParams};
+use mythic_math::Vector3;
 use crate::navigation::{self, Navigation};
-use crate::records::{Body, ControllerKind, Pose, World};
+use mythic_world::{Body, ControllerKind, Pose, World};
 use mythic_nav::{NavBuildConfig, NavError, NavMesh};
 
 /// Client → sim: a body's physical state after the previous `move_and_slide`.
@@ -30,16 +32,16 @@ use mythic_nav::{NavBuildConfig, NavError, NavMesh};
 pub struct BodyReport {
 	pub body: BodyId,
 	pub pose: Pose,
-	pub velocity: Vec3,
+	pub velocity: Vector3,
 	pub on_floor: bool,
-	pub gravity: Vec3,
+	pub gravity: Vector3,
 }
 
 /// Sim → client: what to apply to a body before `move_and_slide` this step.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BodyCommand {
 	pub body: BodyId,
-	pub velocity: Vec3,
+	pub velocity: Vector3,
 	pub look_yaw_delta: f32,
 	pub look_pitch_delta: f32,
 }
@@ -207,7 +209,7 @@ impl Sim {
 	/// navigation is kept.
 	pub fn build_navigation(
 		&mut self,
-		vertices: &[Vec3],
+		vertices: &[Vector3],
 		triangles: &[[u32; 3]],
 		config: &NavBuildConfig,
 	) -> Result<NavStats, NavError> {
@@ -318,13 +320,13 @@ impl Sim {
 	}
 
 	/// Missiles in flight.
-	pub fn missiles(&self) -> &[combat::missiles::Missile] {
+	pub fn missiles(&self) -> &[mythic_world::Missile] {
 		&self.world.missiles
 	}
 
 	/// HUD state for `player`'s character. `None` for an unknown player or before
 	/// definitions load; a player without a character gets the default view.
-	pub fn player_view(&self, player: crate::ids::PlayerId) -> Option<PlayerView> {
+	pub fn player_view(&self, player: mythic_ids::PlayerId) -> Option<PlayerView> {
 		let definitions = self.definitions.as_ref()?;
 		let player = self.world.player(player)?;
 		let Some(character) = player.character.and_then(|c| self.world.character(c)) else {
@@ -501,7 +503,7 @@ fn apply_reports(world: &mut World, reports: &[BodyReport]) -> u32 {
 
 /// The character a player's actions apply to: the one embodied by the body its controller
 /// possesses, else its assigned character (which then has no body to act with).
-fn acting_character(world: &World, player: crate::ids::PlayerId) -> Option<(CharacterId, bool)> {
+fn acting_character(world: &World, player: mythic_ids::PlayerId) -> Option<(CharacterId, bool)> {
 	let player = world.player(player)?;
 	let body = world.controller(player.controller).and_then(|c| c.body);
 	match body.and_then(|b| world.body(b)) {
@@ -557,7 +559,7 @@ fn apply_ai_actions(
 			.character(request.target)
 			.and_then(|t| t.body)
 			.and_then(|b| world.body(b))
-			.map(|b| Vec3::new(b.pose.x, b.pose.y, b.pose.z + combat::TORSO_HEIGHT));
+			.map(|b| Vector3::new(b.pose.x, b.pose.y, b.pose.z + combat::TORSO_HEIGHT));
 		let Some(target) = target else { continue };
 		let Some(record) = world.character_mut(character) else { continue };
 		if let Err(e) = accessories::equip(record, definitions, request.accessory) {
@@ -577,7 +579,7 @@ fn activate(
 	character: CharacterId,
 	action: Action,
 	has_body: bool,
-	target: Option<Vec3>,
+	target: Option<Vector3>,
 	out: &mut ActivationOut,
 ) {
 	let outcome = match accessories::use_ability(world, definitions, character, action, has_body) {
@@ -620,7 +622,7 @@ fn attack_options(world: &World, definitions: &Definitions, character: Character
 		.iter()
 		.filter_map(|held| {
 			let effects = &definitions.accessories[held.definition].effects;
-			let index = effects.iter().position(|e| e.trigger == crate::accessory_definitions::Trigger::Primary)?;
+			let index = effects.iter().position(|e| e.trigger == mythic_definitions::accessories::Trigger::Primary)?;
 			let effect = &effects[index];
 			let range = effect.kind.attack_range()?;
 			let ready = held.cooldowns[index] <= 0.0
@@ -644,14 +646,14 @@ fn observed_bodies(world: &World) -> Vec<Observed> {
 			let character = world.character(body.character)?;
 			Some(Observed {
 				character: character.id,
-				position: Vec3::new(body.pose.x, body.pose.y, body.pose.z),
+				position: Vector3::new(body.pose.x, body.pose.y, body.pose.z),
 				faction: character.faction,
 			})
 		})
 		.collect()
 }
 
-fn profile_of(world: &World, defs: &Definitions, character: CharacterId) -> crate::definitions::AiProfile {
+fn profile_of(world: &World, defs: &Definitions, character: CharacterId) -> mythic_ai::AiProfile {
 	world
 		.character(character)
 		.and_then(|c| character_definition(defs, &c.definition))
@@ -667,7 +669,7 @@ fn observer_for(world: &World, defs: &Definitions, id: ControllerId) -> Option<(
 		body.id,
 		Observer {
 			character: character.id,
-			position: Vec3::new(body.pose.x, body.pose.y, body.pose.z),
+			position: Vector3::new(body.pose.x, body.pose.y, body.pose.z),
 			faction: character.faction,
 			profile: profile_of(world, defs, character.id),
 		},
@@ -716,7 +718,7 @@ fn body_params(world: &World, definitions: Option<&Definitions>, body: &Body) ->
 fn command_for(
 	params: &LocomotionParams,
 	intent: &MoveIntent,
-	body: &crate::records::Body,
+	body: &mythic_world::Body,
 	dt: f32,
 ) -> BodyCommand {
 	BodyCommand {
@@ -730,19 +732,19 @@ fn command_for(
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use crate::definitions::shipped_documents;
-	use crate::ids::PlayerId;
-	use crate::lifecycle::{create_ai_controller, create_character, create_player, spawn_body};
-	use crate::math::Vec2;
-	use crate::possession::possess;
+	use mythic_definitions::shipped_documents;
+	use mythic_ids::PlayerId;
+	use mythic_characters::lifecycle::{create_ai_controller, create_character, create_player, spawn_body};
+	use mythic_math::Vector2;
+	use mythic_characters::possession::possess;
 
 	const DT: f32 = 0.5;
 
 	struct Fixture {
 		sim: Sim,
 		player: PlayerId,
-		player_controller: crate::ids::ControllerId,
-		ai: crate::ids::ControllerId,
+		player_controller: mythic_ids::ControllerId,
+		ai: mythic_ids::ControllerId,
 		player_body: BodyId,
 		ai_body: BodyId,
 	}
@@ -759,7 +761,7 @@ mod tests {
 		let w = &mut sim.world;
 		let (player, player_controller) = create_player(w);
 		let c1 = create_character(w, &defs, "player").unwrap();
-		crate::lifecycle::assign_character(w, player, c1).unwrap();
+		mythic_characters::lifecycle::assign_character(w, player, c1).unwrap();
 		let player_body = spawn_body(w, c1, Pose::default()).unwrap();
 		possess(w, player_controller, player_body).unwrap();
 		let ai = create_ai_controller(w);
@@ -780,16 +782,16 @@ mod tests {
 		BodyReport {
 			body,
 			pose: Pose::default(),
-			velocity: Vec3::ZERO,
+			velocity: Vector3::ZERO,
 			on_floor: true,
-			gravity: Vec3::new(0.0, 0.0, -9.8),
+			gravity: Vector3::new(0.0, 0.0, -9.8),
 		}
 	}
 
 	fn forward(player: PlayerId) -> PlayerInput {
 		PlayerInput {
 			player,
-			move_local: Vec2::new(0.0, 1.0),
+			move_local: Vector2::new(0.0, 1.0),
 			jump: false,
 			use_primary: false,
 			use_secondary: false,
@@ -812,11 +814,11 @@ mod tests {
 		let cmds = f.sim.commands();
 		assert_eq!(cmds.len(), 2);
 		assert_eq!(cmds[0].body, f.player_body);
-		assert_eq!(cmds[0].velocity, Vec3::new(0.0, 5.0, 0.0));
+		assert_eq!(cmds[0].velocity, Vector3::new(0.0, 5.0, 0.0));
 		assert_eq!(cmds[0].look_yaw_delta, 0.0);
 		// No navmesh: the AI idles.
 		assert_eq!(cmds[1].body, f.ai_body);
-		assert_eq!(cmds[1].velocity, Vec3::ZERO);
+		assert_eq!(cmds[1].velocity, Vector3::ZERO);
 		assert_eq!(cmds[1].look_yaw_delta, 0.0);
 	}
 
@@ -866,7 +868,7 @@ mod tests {
 		possess(&mut f.sim.world, f.ai, f.player_body).unwrap();
 		let inputs = [PlayerInput {
 			player: f.player,
-			move_local: Vec2::new(1.0, 0.0),
+			move_local: Vector2::new(1.0, 0.0),
 			jump: false,
 			use_primary: false,
 			use_secondary: false,
@@ -878,10 +880,10 @@ mod tests {
 			body_reports: &[grounded(f.player_body), grounded(f.ai_body)],
 		});
 		let cmds = f.sim.commands();
-		assert_eq!(cmds[0].velocity, Vec3::ZERO);
+		assert_eq!(cmds[0].velocity, Vector3::ZERO);
 		assert_eq!(cmds[0].look_yaw_delta, 0.0);
 		// The AI's former body is now uncontrolled: idle intent.
-		assert_eq!(cmds[1].velocity, Vec3::ZERO);
+		assert_eq!(cmds[1].velocity, Vector3::ZERO);
 		assert_eq!(cmds[1].look_yaw_delta, 0.0);
 
 		possess(&mut f.sim.world, f.player_controller, f.player_body).unwrap();
@@ -890,7 +892,7 @@ mod tests {
 			player_inputs: &inputs,
 			body_reports: &[grounded(f.player_body)],
 		});
-		assert_eq!(f.sim.commands()[0].velocity, Vec3::new(5.0, 0.0, 0.0));
+		assert_eq!(f.sim.commands()[0].velocity, Vector3::new(5.0, 0.0, 0.0));
 	}
 
 	#[test]
@@ -906,7 +908,7 @@ mod tests {
 			player_inputs: &[],
 			body_reports: &[report],
 		});
-		assert_eq!(sim.commands()[0].velocity, Vec3::new(0.0, 0.0, -9.8 * DT));
+		assert_eq!(sim.commands()[0].velocity, Vector3::new(0.0, 0.0, -9.8 * DT));
 	}
 
 	#[test]
@@ -923,7 +925,7 @@ mod tests {
 		assert_eq!(summary.errors, vec![]);
 		assert_eq!(summary.uses.len(), 1);
 		assert!(matches!(summary.uses[0], (_, Action::Primary, UseOutcome::Used { .. })));
-		assert_eq!(f.sim.commands()[0].velocity, Vec3::new(0.0, 7.5, 0.0));
+		assert_eq!(f.sim.commands()[0].velocity, Vector3::new(0.0, 7.5, 0.0));
 
 		// Holding forward without re-using: haste lasts 3 s from use.
 		let walk = forward(f.player);
@@ -933,14 +935,14 @@ mod tests {
 				player_inputs: &[walk],
 				body_reports: &[grounded(f.player_body)],
 			});
-			assert_eq!(f.sim.commands()[0].velocity, Vec3::new(0.0, 7.5, 0.0));
+			assert_eq!(f.sim.commands()[0].velocity, Vector3::new(0.0, 7.5, 0.0));
 		}
 		f.sim.step(&StepInput {
 			dt: 0.5,
 			player_inputs: &[walk],
 			body_reports: &[grounded(f.player_body)],
 		});
-		assert_eq!(f.sim.commands()[0].velocity, Vec3::new(0.0, 5.0, 0.0));
+		assert_eq!(f.sim.commands()[0].velocity, Vector3::new(0.0, 5.0, 0.0));
 	}
 
 	#[test]
@@ -957,26 +959,26 @@ mod tests {
 		});
 		let (_, _, outcome) = summary.uses[0];
 		let UseOutcome::Unmet(unmet) = outcome else { panic!("{outcome:?}") };
-		assert!(unmet.contains(crate::accessories::Unmet::NO_BODY));
+		assert!(unmet.contains(mythic_accessories::Unmet::NO_BODY));
 	}
 
 	/// 80 m square floor at z = 0 (CCW from above), with a 4 m block at (0, 20).
 	fn floor_navigation(sim: &mut Sim) {
 		let h = 40.0;
 		let mut vertices = vec![
-			Vec3::new(-h, -h, 0.0),
-			Vec3::new(h, -h, 0.0),
-			Vec3::new(h, h, 0.0),
-			Vec3::new(-h, h, 0.0),
+			Vector3::new(-h, -h, 0.0),
+			Vector3::new(h, -h, 0.0),
+			Vector3::new(h, h, 0.0),
+			Vector3::new(-h, h, 0.0),
 		];
 		let mut triangles = vec![[0, 1, 2], [0, 2, 3]];
 		// Block top only, 1 m up: too low to walk under (agents are 1.8 m tall) and too
 		// high to climb onto, so the floor beneath it is cut out of the navmesh.
 		vertices.extend([
-			Vec3::new(-2.0, 18.0, 1.0),
-			Vec3::new(2.0, 18.0, 1.0),
-			Vec3::new(2.0, 22.0, 1.0),
-			Vec3::new(-2.0, 22.0, 1.0),
+			Vector3::new(-2.0, 18.0, 1.0),
+			Vector3::new(2.0, 18.0, 1.0),
+			Vector3::new(2.0, 22.0, 1.0),
+			Vector3::new(-2.0, 22.0, 1.0),
 		]);
 		triangles.extend([[4, 5, 6], [4, 6, 7]]);
 		let stats = sim.build_navigation(&vertices, &triangles, &NavBuildConfig::default()).expect("navmesh");
@@ -1014,7 +1016,7 @@ mod tests {
 					pose: b.pose,
 					velocity: b.velocity,
 					on_floor: true,
-					gravity: Vec3::new(0.0, 0.0, -9.8),
+					gravity: Vector3::new(0.0, 0.0, -9.8),
 				})
 				.collect();
 			sim.step(&StepInput {
@@ -1025,7 +1027,7 @@ mod tests {
 			let commands = sim.commands().to_vec();
 			for command in commands {
 				let body = sim.world.bodies.iter_mut().find(|b| b.id == command.body).unwrap();
-				let v = Vec3::new(command.velocity.x, command.velocity.y, 0.0);
+				let v = Vector3::new(command.velocity.x, command.velocity.y, 0.0);
 				body.velocity = v;
 				body.pose.x += v.x * dt;
 				body.pose.y += v.y * dt;
@@ -1040,9 +1042,9 @@ mod tests {
 		}
 	}
 
-	fn position(sim: &Sim, body: BodyId) -> Vec3 {
+	fn position(sim: &Sim, body: BodyId) -> Vector3 {
 		let pose = sim.world.body(body).unwrap().pose;
-		Vec3::new(pose.x, pose.y, pose.z)
+		Vector3::new(pose.x, pose.y, pose.z)
 	}
 
 	#[test]
@@ -1051,14 +1053,14 @@ mod tests {
 		floor_navigation(&mut sim);
 		let body = spawn_ai(&mut sim, "wanderer", 0.0, 0.0);
 		simulate(&mut sim, 3.0);
-		assert!(position(&sim, body).horizontal_distance(Vec3::ZERO) > 3.0, "{:?}", position(&sim, body));
+		assert!(position(&sim, body).horizontal_distance(Vector3::ZERO) > 3.0, "{:?}", position(&sim, body));
 		// Wanderer walk_speed is 5 × 0.6 (plodding) = 3 m/s.
 		let v = sim.world.body(body).unwrap().velocity;
 		let speed = (v.x * v.x + v.y * v.y).sqrt();
 		assert!(speed == 0.0 || (speed - 3.0).abs() < 1e-3, "speed {speed}");
 	}
 
-	fn goal_of(sim: &Sim, body: BodyId) -> crate::ai::Goal {
+	fn goal_of(sim: &Sim, body: BodyId) -> mythic_ai::Goal {
 		let controller = sim.world.controllers.iter().find(|c| c.body == Some(body)).unwrap();
 		let ControllerKind::Ai(intellect) = &controller.kind else { panic!("not AI") };
 		intellect.decision.goal
@@ -1072,9 +1074,9 @@ mod tests {
 		let target = spawn_idle(&mut sim, "player", 8.0, -10.0);
 		simulate(&mut sim, 8.0);
 		let gap = position(&sim, chaser).horizontal_distance(position(&sim, target));
-		assert!(gap < crate::ai::actuation::ATTACK_RANGE, "chaser stopped {gap} m away at {:?}", position(&sim, chaser));
+		assert!(gap < mythic_ai::actuation::ATTACK_RANGE, "chaser stopped {gap} m away at {:?}", position(&sim, chaser));
 		assert!(gap > 0.5, "chaser walked into its target ({gap} m)");
-		assert!(matches!(goal_of(&sim, chaser), crate::ai::Goal::Attack { .. }));
+		assert!(matches!(goal_of(&sim, chaser), mythic_ai::Goal::Attack { .. }));
 	}
 
 	#[test]
@@ -1084,7 +1086,7 @@ mod tests {
 		let chaser = spawn_ai(&mut sim, "wanderer", 0.0, 13.0);
 		spawn_idle(&mut sim, "player", 0.0, 27.0);
 		simulate(&mut sim, 0.5);
-		assert!(matches!(goal_of(&sim, chaser), crate::ai::Goal::Roam { .. }), "{:?}", goal_of(&sim, chaser));
+		assert!(matches!(goal_of(&sim, chaser), mythic_ai::Goal::Roam { .. }), "{:?}", goal_of(&sim, chaser));
 	}
 
 	#[test]

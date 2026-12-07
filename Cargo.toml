@@ -6,6 +6,15 @@ members = [
     "crates/mythic_distribution",
     "crates/mythic_resourceful",
     "crates/mythic_nav",
+    "crates/mythic_data",
+    "crates/mythic_ids",
+    "crates/mythic_factions",
+    "crates/mythic_ai",
+    "crates/mythic_definitions",
+    "crates/mythic_world",
+    "crates/mythic_accessories",
+    "crates/mythic_characters",
+    "crates/mythic_combat",
     "crates/mythic_sim",
 ]
 
@@ -17,8 +26,18 @@ license = "MIT OR Apache-2.0"
 [workspace.dependencies]
 # Add a sibling crate here when another workspace crate depends on it.
 mythic_dice = { path = "crates/mythic_dice" }
+mythic_math = { path = "crates/mythic_math" }
 mythic_resourceful = { path = "crates/mythic_resourceful" }
 mythic_nav = { path = "crates/mythic_nav" }
+mythic_data = { path = "crates/mythic_data" }
+mythic_ids = { path = "crates/mythic_ids" }
+mythic_factions = { path = "crates/mythic_factions" }
+mythic_ai = { path = "crates/mythic_ai" }
+mythic_definitions = { path = "crates/mythic_definitions" }
+mythic_world = { path = "crates/mythic_world" }
+mythic_accessories = { path = "crates/mythic_accessories" }
+mythic_characters = { path = "crates/mythic_characters" }
+mythic_combat = { path = "crates/mythic_combat" }
 rand = "0.8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

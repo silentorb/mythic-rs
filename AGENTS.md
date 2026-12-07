@@ -6,7 +6,7 @@
 
 The name dates back to the author's earlier, self-built game engines. See [docs/overview.md](docs/overview.md).
 
-**Direction:** Mythic is growing from a thin set of general utilities into a specialized, high-level game engine layer for **3D first-person ARPGs**. Marloth Rogue and CompuQuest share the same core gameplay and differ mainly in setting and content, so most of Marloth Rogue's game code (today in `marloth_sim` and its siblings) is expected to move here, and both games build on it. See [Direction](docs/overview.md#direction).
+**Direction:** Mythic is growing from a thin set of general utilities into a specialized, high-level game engine layer for **3D first-person ARPGs**. Marloth Rogue and CompuQuest share the same core gameplay and differ mainly in setting and content, so most of Marloth Rogue's game code (its simulation already has: `marloth_sim` became the gameplay crates below) is expected to move here, and both games build on it. See [Direction](docs/overview.md#direction).
 
 | Crate | Role |
 |-------|------|
@@ -15,22 +15,33 @@ The name dates back to the author's earlier, self-built game engines. See [docs/
 | `mythic_distribution` | `shuffle_vec`, `select_many_ordered` over `Dice` |
 | `mythic_resourceful` | Attributes, bounded resources, modifier fold, payment (`f64`) |
 | `mythic_nav` | Upstream Recast/Detour/DetourCrowd (C++ from `RECAST_ROOT`, built by `cc`) behind a thin C shim; sim-space (Z-up) navmesh + crowd |
-| `mythic_sim` | The ARPG simulation moved from Marloth Rogue (`marloth_sim`): world records, possession, locomotion, accessories, combat, factions, AI, navigation resource, data-defined definitions. **Transitional single crate** (see Crate policy) |
+| `mythic_ids` | Plain-data entity ids (`PlayerId`, `CharacterId`, `BodyId`, …) and their counters |
+| `mythic_data` | Named JSON data documents a host supplies, and the contextual `DefinitionError` |
+| `mythic_factions` | Factions and relationships, loaded from a data document |
+| `mythic_ai` | AI minds: perception, goals, actuation, timers, think scheduling; `AiProfile` |
+| `mythic_definitions` | The loaded definition set: stats, characters, accessory definitions (`accessories`), loadout size; Marloth test fixtures behind the `fixtures` feature |
+| `mythic_world` | The plain-data `World`: players, characters, bodies, controllers, missiles; `events`, `error` |
+| `mythic_accessories` | Accessory runtime: add, tick, use, expire, equip |
+| `mythic_characters` | Character rules: lifecycle, possession, stat ops, locomotion, intent, steering |
+| `mythic_combat` | Attacks, missiles, damage, death and respawn; the host physics-query protocol (`services`) |
+| `mythic_sim` | The step pipeline composing the above, the navigation resource, and the host-facing views (`Sim`, snapshots) |
+
+The gameplay crates (from `mythic_ids` down) came from Marloth Rogue's `marloth_sim`. They form a one-way stack in the order listed: each depends only on crates above it.
 
 ## Consumers
 
 Sibling repos take Cargo **path** dependencies on `../mythic-rs/crates/<crate>`:
 
 - **margen**: world generation (`mythic_math`, `mythic_dice`, `mythic_distribution`)
-- **marloth**: `native/crates/marloth_ffi` (`mythic_sim`, which brings `mythic_nav` and `mythic_resourceful`)
+- **marloth**: `native/crates/marloth_ffi` (`mythic_sim` and the gameplay crates it names directly, plus `mythic_math`, `mythic_nav`, `mythic_resourceful`)
 - **compuquest-godot** (planned): built on the same core as marloth
 
-Changing a public API here can break both. Before declaring work done, run `cargo test` here **and** in each consumer whose dependencies you touched (margen: `cargo test`; marloth: `cargo test` in `native/`, and for `mythic_sim` / `mythic_nav` changes also its functional tests and Windows build, as its workspace says).
+Changing a public API here can break both. Before declaring work done, run `cargo test` here **and** in each consumer whose dependencies you touched (margen: `cargo test`; marloth: `cargo test` in `native/`, and for changes to the gameplay crates or `mythic_nav` also its functional tests and Windows build, as its workspace says).
 
 ## Conventions
 
 - **Rust style:** [docs/rust-style.md](docs/rust-style.md): plain data, free functions, flat steps, `Result` for expected failures.
-- **Crate policy:** many small crates. Each Unreal module becomes at least one crate, and catch-alls such as MythicSimulation are split by concern. **Forbidden:** umbrella or facade crates (`mythic`, `mythic_simulation`). **Transitional exception:** `mythic_sim` arrived whole from Marloth Rogue and is still one crate with cyclic module dependencies (`records` ↔ `ai` / `combat` ↔ `definitions`). Split it by concern in follow-up plans; don't grow it into a facade, and put new, separable systems in their own crates.
+- **Crate policy:** many small crates. Each Unreal module becomes at least one crate, and catch-alls such as MythicSimulation are split by concern. **Forbidden:** umbrella or facade crates (`mythic`, `mythic_simulation`). No re-exports of other crates' items. `mythic_sim` is the composition layer (step order, views): put new systems in their own crate, or the existing crate for that concern, never into `mythic_sim`. Keep the gameplay stack one-way; a needed back-reference means a type is in the wrong crate.
 - **Genre-specific, game-agnostic:** core first-person ARPG gameplay (the rules and systems both games share) belongs here. Setting and content don't: no game-specific names, data or tuning. Callers provide definitions as data, and each game repo keeps only what is specific to its setting and content.
 - **Numbers:** prefer `f64` for game quantities (stats, resources, rates). Don't add integer fixed-point.
 - **Dependencies:** declare third-party versions and inter-crate paths (only for crates something here depends on) in the root `[workspace.dependencies]`, and use `{ workspace = true }` in crates. Keep third-party dependencies minimal.

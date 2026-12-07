@@ -110,6 +110,29 @@ impl Vector3 {
 			z: v.z as f32,
 		}
 	}
+
+	pub const ZERO: Vector3 = Vector3 {
+		x: 0.0,
+		y: 0.0,
+		z: 0.0,
+	};
+
+	pub fn to_array(self) -> [f32; 3] {
+		[self.x, self.y, self.z]
+	}
+
+	pub fn from_array(p: [f32; 3]) -> Self {
+		Self::new(p[0], p[1], p[2])
+	}
+
+	pub fn distance(self, other: Vector3) -> f32 {
+		((self.x - other.x).powi(2) + (self.y - other.y).powi(2) + (self.z - other.z).powi(2)).sqrt()
+	}
+
+	/// Distance in the XY (ground) plane (RH Z-up).
+	pub fn horizontal_distance(self, other: Vector3) -> f32 {
+		((self.x - other.x).powi(2) + (self.y - other.y).powi(2)).sqrt()
+	}
 }
 
 impl Add for Vector3 {

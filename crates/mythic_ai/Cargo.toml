@@ -1,0 +1,12 @@
+[package]
+name = "mythic_ai"
+version.workspace = true
+edition.workspace = true
+description = "AI minds for simulation characters: perception, goals, actuation, timers and think scheduling"
+license.workspace = true
+
+[dependencies]
+mythic_factions = { workspace = true }
+mythic_ids = { workspace = true }
+mythic_math = { workspace = true }
+mythic_nav = { workspace = true }

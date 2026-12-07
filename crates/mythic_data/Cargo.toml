@@ -1,0 +1,8 @@
+[package]
+name = "mythic_data"
+version.workspace = true
+edition.workspace = true
+description = "Named JSON data documents and the contextual errors their loaders report"
+license.workspace = true
+
+[dependencies]

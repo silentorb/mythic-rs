@@ -1,0 +1,264 @@
+//! Strategic layer: pick the goal. Port of Unreal `Decision.cpp` (`routeDeciding`),
+//! `CombatDecision.cpp` and `RoamingDecision.cpp`. Unreal centimeters are meters here.
+
+use super::knowledge::known_location;
+use super::timers::{with_timer, TimerId};
+use super::{same_kind, Goal, GoalStatus, Intellect, ThinkContext};
+use mythic_factions::is_enemy;
+use mythic_ids::CharacterId;
+
+/// How long attack targets stay blacklisted, s.
+pub const ATTACKING_BLACKLIST_LIFETIME: f32 = 3.0;
+/// How often the nearest known enemy is re-selected, s.
+pub const ENEMY_AWARENESS_INTERVAL: f32 = 0.1;
+/// A known target older than this is no longer valid, s.
+pub const KNOWN_TARGET_MAX_AGE: f64 = 2.0;
+/// After this long on one goal, offense re-targets the nearest enemy, s.
+pub const REEVALUATION_PERIOD: f32 = 1.0;
+/// Non-combatants flee enemies closer than this, m (Unreal 1500 cm).
+pub const FLEE_TRIGGER_DISTANCE: f32 = 15.0;
+/// Roam destinations are drawn from this radius, m (Unreal 7000 cm).
+pub const ROAM_RADIUS: f32 = 70.0;
+/// Pause after choosing a roam destination, s.
+pub const NEW_DESTINATION_PAUSE: f32 = 0.5;
+
+/// Unreal `updateDecision`.
+pub fn update_decision(intellect: &mut Intellect, ctx: &ThinkContext, rng: &mut u64) {
+	super::timers::update(&mut intellect.decision.timers, ctx.elapsed);
+	intellect.decision.previous_goal = intellect.decision.goal;
+	update_nearest_known_enemy(intellect, ctx);
+	route_deciding(intellect, ctx, rng);
+	let decision = &mut intellect.decision;
+	if same_kind(&decision.previous_goal, &decision.goal) {
+		decision.reevaluation += ctx.elapsed;
+	} else {
+		decision.reevaluation = 0.0;
+	}
+}
+
+/// Fixed priority: fight a known enemy, else flee one, else roam.
+fn route_deciding(intellect: &mut Intellect, ctx: &ThinkContext, rng: &mut u64) {
+	// A character that cannot fight or cannot move (stuns, roots) is not modelled yet.
+	if intellect.decision.nearest_known_enemy.is_some() && ctx.me.profile.combatant && update_offense(intellect, ctx)
+	{
+		return;
+	}
+	if update_fleeing(intellect, ctx) {
+		return;
+	}
+	update_roaming(intellect, ctx, rng);
+}
+
+fn update_nearest_known_enemy(intellect: &mut Intellect, ctx: &ThinkContext) {
+	let decision = &mut intellect.decision;
+	if with_timer(&mut decision.timers, TimerId::AttackingBlacklistLifetime, ATTACKING_BLACKLIST_LIFETIME) {
+		decision.attacking_blacklist.clear();
+	}
+	let refresh = decision.nearest_known_enemy.is_none()
+		|| with_timer(&mut decision.timers, TimerId::EnemyAwareness, ENEMY_AWARENESS_INTERVAL);
+	if refresh {
+		intellect.decision.nearest_known_enemy = nearest_known_enemy(intellect, ctx);
+	}
+}
+
+/// Closest (by last-known location) embodied enemy that is not blacklisted.
+pub fn nearest_known_enemy(intellect: &Intellect, ctx: &ThinkContext) -> Option<CharacterId> {
+	let me = &ctx.me;
+	intellect
+		.knowledge
+		.known
+		.iter()
+		.filter(|k| !intellect.decision.attacking_blacklist.contains(&k.character))
+		.filter(|k| ctx.observed(k.character).is_some_and(|o| is_enemy(ctx.factions, me.faction, o.faction)))
+		.map(|k| (k.character, me.position.distance(k.location)))
+		.min_by(|a, b| a.1.total_cmp(&b.1))
+		.map(|(character, _)| character)
+}
+
+fn is_enemy_a_valid_target(intellect: &Intellect, ctx: &ThinkContext, target: CharacterId) -> bool {
+	ctx.observed(target).is_some()
+		&& known_location(&intellect.knowledge, target, KNOWN_TARGET_MAX_AGE, ctx.now).is_some()
+}
+
+/// Unreal `updateOffense`.
+fn update_offense(intellect: &mut Intellect, ctx: &ThinkContext) -> bool {
+	let current = match intellect.decision.goal {
+		Goal::Attack { target } => Some(target),
+		_ => None,
+	};
+	let valid = current.is_some_and(|t| is_enemy_a_valid_target(intellect, ctx, t));
+	let decision = &mut intellect.decision;
+	if valid || decision.reevaluation >= REEVALUATION_PERIOD {
+		decision.reevaluation = 0.0;
+	}
+	match decision.nearest_known_enemy {
+		Some(target) => {
+			decision.goal = Goal::Attack { target };
+			true
+		}
+		None => false,
+	}
+}
+
+/// Unreal `updateFleeing`.
+fn update_fleeing(intellect: &mut Intellect, ctx: &ThinkContext) -> bool {
+	if ctx.me.profile.fearless {
+		return false;
+	}
+	let decision = &mut intellect.decision;
+	let Some(nearest) = decision.nearest_known_enemy else { return false };
+	let Some(observed) = ctx.observed(nearest) else { return false };
+	if ctx.me.position.horizontal_distance(observed.position) <= FLEE_TRIGGER_DISTANCE {
+		decision.goal = Goal::Flee { from: nearest };
+		true
+	} else {
+		false
+	}
+}
+
+/// Unreal `updateRoaming`: a new destination when the goal changes to roam or
+/// actuation finished (or gave up on) the current one.
+fn update_roaming(intellect: &mut Intellect, ctx: &ThinkContext, rng: &mut u64) {
+	let roaming = matches!(intellect.decision.goal, Goal::Roam { .. });
+	if !roaming || intellect.actuation.status != GoalStatus::Pursuing {
+		new_roaming_destination(intellect, ctx, rng);
+	}
+}
+
+/// Unreal `newRoamingDestination`. Without a navmesh (or no reachable point) the
+/// character idles and tries again next think.
+fn new_roaming_destination(intellect: &mut Intellect, ctx: &ThinkContext, rng: &mut u64) {
+	let destination = ctx
+		.nav
+		.and_then(|nav| nav.random_point_around(ctx.me.position.to_array(), ROAM_RADIUS, rng))
+		.map(mythic_math::Vector3::from_array);
+	match destination {
+		Some(destination) => {
+			intellect.decision.goal = Goal::Roam { destination };
+			intellect.actuation.status = GoalStatus::Pursuing;
+			intellect.actuation.short_term_thinking = NEW_DESTINATION_PAUSE;
+		}
+		None => intellect.decision.goal = Goal::Idle,
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::super::knowledge::perceive;
+	use super::super::test_support::*;
+	use super::*;
+	use crate::AiProfile;
+
+	fn decide(intellect: &mut Intellect, ctx: &ThinkContext) {
+		// Derive the rng from the mind's state so repeated decisions draw different points.
+		let mut rng = 7u64 + intellect.decision.reevaluation.to_bits() as u64 + intellect.actuation.status as u64;
+		perceive(&mut intellect.knowledge, ctx);
+		update_decision(intellect, ctx, &mut rng);
+	}
+
+	fn combatant() -> AiProfile {
+		AiProfile {
+			combatant: true,
+			..AiProfile::default()
+		}
+	}
+
+	#[test]
+	fn combatant_attacks_nearest_enemy() {
+		let factions = factions();
+		let others = [observed(2, 10.0, 0.0, PLAYER), observed(3, 4.0, 0.0, PLAYER), observed(4, 2.0, 0.0, MONSTERS)];
+		let mut i = Intellect::default();
+		decide(&mut i, &context(observer(combatant()), &others, &factions, None));
+		assert_eq!(i.decision.goal, Goal::Attack { target: CharacterId(3) });
+	}
+
+	#[test]
+	fn non_combatant_flees_a_near_enemy_and_ignores_a_far_one() {
+		let factions = factions();
+		let near = [observed(2, 10.0, 0.0, PLAYER)];
+		let mut i = Intellect::default();
+		decide(&mut i, &context(observer(AiProfile::default()), &near, &factions, None));
+		assert_eq!(i.decision.goal, Goal::Flee { from: CharacterId(2) });
+
+		let far = [observed(2, 20.0, 0.0, PLAYER)];
+		let mut i = Intellect::default();
+		decide(&mut i, &context(observer(AiProfile::default()), &far, &factions, None));
+		// No navmesh: roaming has nowhere to go.
+		assert_eq!(i.decision.goal, Goal::Idle);
+	}
+
+	#[test]
+	fn fearless_roams_and_neutrals_and_allies_are_ignored() {
+		let factions = factions();
+		let nav = flat_nav();
+		let near = [observed(2, 5.0, 0.0, PLAYER)];
+		let mut i = Intellect::default();
+		let fearless = AiProfile {
+			fearless: true,
+			..AiProfile::default()
+		};
+		decide(&mut i, &context(observer(fearless), &near, &factions, Some(&nav)));
+		assert!(matches!(i.decision.goal, Goal::Roam { .. }), "{:?}", i.decision.goal);
+
+		let friends = [observed(2, 2.0, 0.0, CITY), observed(3, 2.0, 1.0, MONSTERS), observed(4, 3.0, 0.0, None)];
+		let mut i = Intellect::default();
+		decide(&mut i, &context(observer(combatant()), &friends, &factions, Some(&nav)));
+		assert!(matches!(i.decision.goal, Goal::Roam { .. }), "{:?}", i.decision.goal);
+		assert_eq!(i.decision.nearest_known_enemy, None);
+	}
+
+	#[test]
+	fn blacklisted_enemy_is_skipped_until_the_blacklist_clears() {
+		let factions = factions();
+		let others = [observed(2, 4.0, 0.0, PLAYER), observed(3, 8.0, 0.0, PLAYER)];
+		let mut i = Intellect::default();
+		let mut ctx = context(observer(combatant()), &others, &factions, None);
+		decide(&mut i, &ctx); // starts the blacklist lifetime timer
+		i.decision.attacking_blacklist.push(CharacterId(2));
+		i.decision.nearest_known_enemy = None;
+		decide(&mut i, &ctx);
+		assert_eq!(i.decision.goal, Goal::Attack { target: CharacterId(3) });
+		ctx.elapsed = ATTACKING_BLACKLIST_LIFETIME;
+		decide(&mut i, &ctx);
+		assert!(i.decision.attacking_blacklist.is_empty());
+		assert_eq!(i.decision.goal, Goal::Attack { target: CharacterId(2) });
+	}
+
+	#[test]
+	fn reevaluation_accumulates_per_goal_type_and_resets_on_change() {
+		let factions = factions();
+		let near = [observed(2, 10.0, 0.0, PLAYER)];
+		let mut i = Intellect::default();
+		let ctx = context(observer(AiProfile::default()), &near, &factions, None);
+		decide(&mut i, &ctx);
+		assert_eq!(i.decision.reevaluation, 0.0);
+		decide(&mut i, &ctx);
+		decide(&mut i, &ctx);
+		assert!((i.decision.reevaluation - 0.2).abs() < 1e-6);
+		let none: [crate::Observed; 0] = [];
+		let mut i2 = i.clone();
+		i2.decision.nearest_known_enemy = None;
+		i2.knowledge.known.clear();
+		decide(&mut i2, &context(observer(AiProfile::default()), &none, &factions, None));
+		assert_eq!(i2.decision.goal, Goal::Idle);
+		assert_eq!(i2.decision.reevaluation, 0.0);
+	}
+
+	#[test]
+	fn completed_roam_picks_a_new_destination() {
+		let factions = factions();
+		let nav = flat_nav();
+		let none: [crate::Observed; 0] = [];
+		let ctx = context(observer(AiProfile::default()), &none, &factions, Some(&nav));
+		let mut i = Intellect::default();
+		decide(&mut i, &ctx);
+		let Goal::Roam { destination: first } = i.decision.goal else { panic!() };
+		decide(&mut i, &ctx);
+		assert_eq!(i.decision.goal, Goal::Roam { destination: first }, "pursuing keeps the destination");
+		i.actuation.status = GoalStatus::Completed;
+		decide(&mut i, &ctx);
+		let Goal::Roam { destination: second } = i.decision.goal else { panic!() };
+		assert_ne!(first, second);
+		assert_eq!(i.actuation.status, GoalStatus::Pursuing);
+	}
+}

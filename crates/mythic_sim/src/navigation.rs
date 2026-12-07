@@ -2,10 +2,10 @@
 //! and the crowd agent of each body. Runtime state, not plain data; it lives beside
 //! the `World` records in `Sim`. See marloth-rogue-godot docs/technical/features/platform/navigation.md.
 
-use crate::ai::NavRequest;
-use crate::ids::BodyId;
-use crate::math::Vec3;
-use crate::records::World;
+use mythic_ai::NavRequest;
+use mythic_ids::BodyId;
+use mythic_math::Vector3;
+use mythic_world::World;
 use mythic_nav::{AgentHandle, AgentParams, MoveState, NavMesh};
 use std::collections::BTreeMap;
 
@@ -114,6 +114,6 @@ pub fn movement(nav: &Navigation, body: BodyId) -> MoveState {
 }
 
 /// The crowd's steering velocity for `body`, if it has an agent.
-pub fn velocity(nav: &Navigation, body: BodyId) -> Option<Vec3> {
-	nav.agents.get(&body).map(|agent| Vec3::from_array(nav.mesh.agent_velocity(agent.handle)))
+pub fn velocity(nav: &Navigation, body: BodyId) -> Option<Vector3> {
+	nav.agents.get(&body).map(|agent| Vector3::from_array(nav.mesh.agent_velocity(agent.handle)))
 }

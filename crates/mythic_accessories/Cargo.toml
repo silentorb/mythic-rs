@@ -1,0 +1,12 @@
+[package]
+name = "mythic_accessories"
+version.workspace = true
+edition.workspace = true
+description = "Accessory runtime: adding, ticking, using and expiring accessories on characters"
+license.workspace = true
+
+[dependencies]
+mythic_definitions = { workspace = true }
+mythic_ids = { workspace = true }
+mythic_resourceful = { workspace = true }
+mythic_world = { workspace = true }

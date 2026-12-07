@@ -1,0 +1,612 @@
+//! Combat through the whole sim step, with a stand-in for Godot's physics services that
+//! answers queries against body capsules (and an optional wall plane).
+
+use mythic_combat::life::{CORPSE_LIFETIME, PLAYER_RESPAWN_DELAY};
+use mythic_ai::Goal;
+use mythic_definitions::shipped_documents;
+use mythic_world::events::{ActivationKind, SimEvent};
+use mythic_ids::{BodyId, CharacterId, PlayerId};
+use mythic_characters::intent::PlayerInput;
+use mythic_characters::lifecycle::{
+	assign_character, create_ai_controller, create_character, create_player, set_player_spawn, spawn_body,
+};
+use mythic_math::{Vector2, Vector3};
+use mythic_characters::possession::possess;
+use mythic_world::{ControllerKind, Pose};
+use mythic_combat::services::{Hit, PhysicsResult, QueryShape};
+use crate::sim::{BodyReport, Sim, StepInput};
+use mythic_nav::NavBuildConfig;
+use mythic_resourceful::resource_value;
+
+const DT: f32 = 1.0 / 60.0;
+const CAPSULE_RADIUS: f32 = 0.35;
+const CAPSULE_HEIGHT: f32 = 1.8;
+
+struct Arena {
+	sim: Sim,
+	player: PlayerId,
+	hero: CharacterId,
+	hero_body: BodyId,
+	/// Rays crossing `y = wall` hit the world.
+	wall: Option<f32>,
+}
+
+fn arena() -> Arena {
+	let mut sim = Sim::new();
+	sim.load_definitions(&shipped_documents()).unwrap();
+	let defs = sim.definitions.clone().unwrap();
+	let w = &mut sim.world;
+	let (player, controller) = create_player(w);
+	let hero = create_character(w, &defs, "player").unwrap();
+	assign_character(w, player, hero).unwrap();
+	set_player_spawn(w, player, Pose { x: -5.0, ..Pose::default() }).unwrap();
+	let hero_body = spawn_body(w, hero, Pose::default()).unwrap();
+	possess(w, controller, hero_body).unwrap();
+	Arena {
+		sim,
+		player,
+		hero,
+		hero_body,
+		wall: None,
+	}
+}
+
+impl Arena {
+	/// A character of `definition` at (x, y); AI-controlled if `ai`.
+	fn spawn(&mut self, definition: &str, x: f32, y: f32, ai: bool) -> (CharacterId, BodyId) {
+		let defs = self.sim.definitions.clone().unwrap();
+		let w = &mut self.sim.world;
+		let character = create_character(w, &defs, definition).unwrap();
+		let body = spawn_body(w, character, Pose { x, y, ..Pose::default() }).unwrap();
+		if ai {
+			let controller = create_ai_controller(w);
+			possess(w, controller, body).unwrap();
+		}
+		(character, body)
+	}
+
+	fn health(&self, character: CharacterId) -> f64 {
+		let defs = self.sim.definitions.as_ref().unwrap();
+		resource_value(&self.sim.world.character(character).unwrap().stats, &defs.stats, defs.core.health).unwrap()
+	}
+
+	fn input(&self) -> PlayerInput {
+		PlayerInput {
+			player: self.player,
+			move_local: Vector2::ZERO,
+			jump: false,
+			use_primary: false,
+			use_secondary: false,
+			select_slot: None,
+		}
+	}
+
+	/// Answer the last step's queries, then step with `input`; bodies stay where they
+	/// are (grounded) unless `move_bodies`.
+	fn step(&mut self, input: Option<PlayerInput>, move_bodies: bool) -> Vec<SimEvent> {
+		let inputs: Vec<PlayerInput> = input.into_iter().collect();
+		self.step_all(&inputs, move_bodies)
+	}
+
+	/// `step` with any number of players' inputs.
+	fn step_all(&mut self, inputs: &[PlayerInput], move_bodies: bool) -> Vec<SimEvent> {
+		let results = self.answer();
+		self.sim.apply_service_reply(&results);
+		let reports: Vec<BodyReport> = self
+			.sim
+			.world
+			.bodies
+			.iter()
+			.map(|b| BodyReport {
+				body: b.id,
+				pose: b.pose,
+				velocity: b.velocity,
+				on_floor: true,
+				gravity: Vector3::new(0.0, 0.0, -9.8),
+			})
+			.collect();
+		let summary = self.sim.step(&StepInput {
+			dt: DT,
+			player_inputs: inputs,
+			body_reports: &reports,
+		});
+		assert_eq!(summary.errors, vec![]);
+		if move_bodies {
+			for command in self.sim.commands().to_vec() {
+				let body = self.sim.world.body_mut(command.body).unwrap();
+				body.velocity = Vector3::new(command.velocity.x, command.velocity.y, 0.0);
+				body.pose.x += command.velocity.x * DT;
+				body.pose.y += command.velocity.y * DT;
+				body.pose.yaw += command.look_yaw_delta;
+			}
+		}
+		self.sim.events().to_vec()
+	}
+
+	fn run(&mut self, seconds: f32, move_bodies: bool) -> Vec<SimEvent> {
+		let mut events = Vec::new();
+		for _ in 0..(seconds / DT).round() as u32 {
+			events.extend(self.step(None, move_bodies));
+		}
+		events
+	}
+
+	/// Distance from `p` to a body's capsule axis.
+	fn capsule_distance(pose: &Pose, p: Vector3) -> f32 {
+		let bottom = pose.z + CAPSULE_RADIUS;
+		let top = pose.z + CAPSULE_HEIGHT - CAPSULE_RADIUS;
+		let z = p.z.clamp(bottom, top);
+		Vector3::new(pose.x, pose.y, z).distance(p)
+	}
+
+	fn answer(&self) -> Vec<PhysicsResult> {
+		let mut results = Vec::new();
+		for query in self.sim.queries() {
+			let candidates = self
+				.sim
+				.world
+				.bodies
+				.iter()
+				.filter(|b| !b.is_corpse() && Some(b.id) != query.exclude);
+			match query.shape {
+				QueryShape::Ray { from, to } => {
+					let length = from.distance(to);
+					let steps = (length / 0.02).ceil().max(1.0) as u32;
+					'march: for i in 0..=steps {
+						let t = i as f32 / steps as f32;
+						let p = mythic_combat::along(from, Vector3::new(to.x - from.x, to.y - from.y, to.z - from.z), t);
+						if self.wall.is_some_and(|y| (from.y - y) * (p.y - y) <= 0.0 && from.y != y) {
+							results.push(PhysicsResult {
+								query: query.id,
+								hit: Hit::World,
+								point: p,
+							});
+							break 'march;
+						}
+						for body in candidates.clone() {
+							if Self::capsule_distance(&body.pose, p) <= CAPSULE_RADIUS {
+								results.push(PhysicsResult {
+									query: query.id,
+									hit: Hit::Body(body.id),
+									point: p,
+								});
+								break 'march;
+							}
+						}
+					}
+				}
+				QueryShape::Sphere { center, radius } => {
+					for body in candidates {
+						if Self::capsule_distance(&body.pose, center) <= radius + CAPSULE_RADIUS {
+							results.push(PhysicsResult {
+								query: query.id,
+								hit: Hit::Body(body.id),
+								point: Vector3::new(body.pose.x, body.pose.y, body.pose.z),
+							});
+						}
+					}
+				}
+			}
+		}
+		results
+	}
+}
+
+fn died(events: &[SimEvent], character: CharacterId) -> bool {
+	events.iter().any(|e| matches!(e, SimEvent::Died { character: c, .. } if *c == character))
+}
+
+#[test]
+fn sword_swing_damages_an_enemy_in_front_next_step() {
+	let mut a = arena();
+	// Idle (uncontrolled) monster 1.5 m ahead (+Y); the hero faces +Y.
+	let (monster, _) = a.spawn("wanderer", 0.0, 1.5, false);
+	let mut swing = a.input();
+	swing.use_primary = true;
+	let events = a.step(Some(swing), false);
+	assert!(events.contains(&SimEvent::Activated {
+		character: a.hero,
+		accessory: a.sim.world.character(a.hero).unwrap().slots[0].unwrap(),
+		kind: ActivationKind::Melee,
+	}));
+	assert_eq!(a.sim.queries().len(), 1);
+	assert_eq!(a.health(monster), 100.0, "hits resolve the next step");
+	let events = a.step(None, false);
+	assert_eq!(a.health(monster), 75.0);
+	assert!(events.contains(&SimEvent::Damaged {
+		target: monster,
+		source: Some(a.hero),
+		amount: 25.0
+	}));
+	// Cooldown 0.5 s: an immediate second swing is refused.
+	let summary_events = a.step(Some(swing), false);
+	assert!(!summary_events.iter().any(|e| matches!(e, SimEvent::Activated { .. })));
+}
+
+#[test]
+fn sword_slash_strikes_across_its_arc_but_not_beside_or_behind() {
+	let mut a = arena();
+	// The hero faces +Y; the sword slashes a 120° arc (±60°) out to 2 m.
+	let angle = 50f32.to_radians();
+	let (left, _) = a.spawn("wanderer", -angle.sin() * 1.5, angle.cos() * 1.5, false);
+	let (right, _) = a.spawn("wanderer", angle.sin() * 1.5, angle.cos() * 1.5, false);
+	let (beside, _) = a.spawn("wanderer", 1.6, -0.3, false);
+	let (behind, _) = a.spawn("wanderer", 0.0, -1.5, false);
+	let (far, _) = a.spawn("wanderer", 0.0, 2.6, false);
+	let mut swing = a.input();
+	swing.use_primary = true;
+	a.step(Some(swing), false);
+	a.step(None, false);
+	assert_eq!(a.health(left), 75.0);
+	assert_eq!(a.health(right), 75.0);
+	assert_eq!(a.health(beside), 100.0);
+	assert_eq!(a.health(behind), 100.0);
+	assert_eq!(a.health(far), 100.0);
+}
+
+#[test]
+fn held_primary_reactivates_as_soon_as_the_cooldown_ends() {
+	let mut a = arena();
+	let (monster, _) = a.spawn("wanderer", 0.0, 1.5, false);
+	let mut hold = a.input();
+	hold.use_primary = true;
+	// Held every step for 1.1 s: swings at 0, 0.5 and 1.0 s (0.5 s cooldown).
+	let mut swings = 0;
+	for _ in 0..(1.1 / DT).round() as u32 {
+		let events = a.step(Some(hold), false);
+		swings += events.iter().filter(|e| matches!(e, SimEvent::Activated { .. })).count();
+	}
+	a.step(None, false);
+	assert_eq!(swings, 3);
+	assert_eq!(a.health(monster), 25.0);
+}
+
+fn wounds(events: &[SimEvent], character: CharacterId) -> Vec<(Vector3, Vector3)> {
+	events
+		.iter()
+		.filter_map(|e| match *e {
+			SimEvent::Wounded { target, point, direction } if target == character => Some((point, direction)),
+			_ => None,
+		})
+		.collect()
+}
+
+#[test]
+fn sword_hit_wounds_on_the_torso_facing_the_attacker() {
+	let mut a = arena();
+	let (monster, _) = a.spawn("wanderer", 0.0, 1.5, false);
+	let mut swing = a.input();
+	swing.use_primary = true;
+	a.step(Some(swing), false);
+	let events = a.step(None, false);
+	let wounds = wounds(&events, monster);
+	assert_eq!(wounds.len(), 1, "{events:?}");
+	let (point, direction) = wounds[0];
+	// The hero stands at the origin: the blow travels +Y and lands on the near side.
+	assert!(direction.distance(Vector3::new(0.0, 1.0, 0.0)) < 1e-5, "{direction:?}");
+	assert!(point.distance(Vector3::new(0.0, 1.5 - CAPSULE_RADIUS, 0.9)) < 1e-5, "{point:?}");
+}
+
+#[test]
+fn missile_hit_wounds_at_the_impact_along_its_flight() {
+	let mut a = arena();
+	let (monster, _) = a.spawn("wanderer", 0.0, 10.0, false);
+	let mut shoot = a.input();
+	shoot.select_slot = Some(1); // missile wand
+	shoot.use_primary = true;
+	a.step(Some(shoot), false);
+	let events = a.run(0.6, false);
+	let impact = events.iter().find_map(|e| match *e {
+		SimEvent::MissileImpact { point } => Some(point),
+		_ => None,
+	});
+	let wounds = wounds(&events, monster);
+	assert_eq!(wounds.len(), 1, "{events:?}");
+	assert_eq!(Some(wounds[0].0), impact);
+	assert!(wounds[0].1.y > 0.99, "{:?}", wounds[0].1);
+}
+
+#[test]
+fn sourceless_damage_does_not_wound() {
+	let mut a = arena();
+	let hero = a.hero;
+	a.sim.queue_damage(hero, 10.0);
+	let events = a.step(None, false);
+	assert!(events.iter().any(|e| matches!(e, SimEvent::Damaged { target, .. } if *target == hero)));
+	assert!(wounds(&events, hero).is_empty());
+}
+
+#[test]
+fn sword_misses_an_enemy_behind() {
+	let mut a = arena();
+	let (monster, _) = a.spawn("wanderer", 0.0, -1.5, false);
+	let mut swing = a.input();
+	swing.use_primary = true;
+	a.step(Some(swing), false);
+	a.step(None, false);
+	assert_eq!(a.health(monster), 100.0);
+}
+
+#[test]
+fn missiles_fly_hit_and_kill() {
+	let mut a = arena();
+	let (monster, monster_body) = a.spawn("wanderer", 0.0, 10.0, false);
+	let mut shoot = a.input();
+	shoot.select_slot = Some(1); // missile wand
+	shoot.use_primary = true;
+	let events = a.step(Some(shoot), false);
+	assert!(events.iter().any(|e| matches!(e, SimEvent::Activated { kind: ActivationKind::Missile, .. })));
+	assert_eq!(a.sim.missiles().len(), 1);
+	// 20 m/s over 10 m (less the capsule radius): about half a second.
+	let events = a.run(0.6, false);
+	assert!(a.sim.missiles().is_empty());
+	assert!(events.iter().any(|e| matches!(e, SimEvent::MissileImpact { .. })));
+	assert_eq!(a.health(monster), 80.0);
+	// Four more (0.4 s cooldown, 10 stamina each) kill it.
+	let mut kill_events = Vec::new();
+	for _ in 0..4 {
+		let mut shot = a.input();
+		shot.use_primary = true;
+		kill_events.extend(a.step(Some(shot), false));
+		kill_events.extend(a.run(0.6, false));
+	}
+	assert_eq!(a.health(monster), 0.0);
+	assert!(died(&kill_events, monster));
+	assert!(a.sim.world.body(monster_body).unwrap().is_corpse());
+	// The corpse is removed after its lifetime.
+	let events = a.run(CORPSE_LIFETIME as f32 + 0.1, false);
+	assert!(events.contains(&SimEvent::BodyRemoved { body: monster_body }));
+	assert!(a.sim.world.body(monster_body).is_none());
+}
+
+#[test]
+fn walls_stop_missiles_without_damage() {
+	let mut a = arena();
+	a.wall = Some(5.0);
+	let (monster, _) = a.spawn("wanderer", 0.0, 10.0, false);
+	let mut shoot = a.input();
+	shoot.select_slot = Some(1);
+	shoot.use_primary = true;
+	a.step(Some(shoot), false);
+	let events = a.run(1.0, false);
+	assert!(a.sim.missiles().is_empty());
+	let impact = events.iter().find_map(|e| match e {
+		SimEvent::MissileImpact { point } => Some(*point),
+		_ => None,
+	});
+	assert!(impact.is_some_and(|p| (p.y - 5.0).abs() < 0.1), "{impact:?}");
+	assert_eq!(a.health(monster), 100.0);
+}
+
+#[test]
+fn unanswered_missiles_expire_at_their_range() {
+	let mut a = arena();
+	let mut shoot = a.input();
+	shoot.select_slot = Some(1);
+	shoot.use_primary = true;
+	a.sim.step(&StepInput {
+		dt: DT,
+		player_inputs: &[shoot],
+		body_reports: &[],
+	});
+	// No host answers: 40 m at 20 m/s is 2 s.
+	for _ in 0..119 {
+		a.sim.step(&StepInput {
+			dt: DT,
+			player_inputs: &[],
+			body_reports: &[],
+		});
+	}
+	assert_eq!(a.sim.missiles().len(), 1);
+	for _ in 0..2 {
+		a.sim.step(&StepInput {
+			dt: DT,
+			player_inputs: &[],
+			body_reports: &[],
+		});
+	}
+	assert!(a.sim.missiles().is_empty());
+}
+
+#[test]
+fn results_for_unknown_queries_are_counted() {
+	let mut a = arena();
+	a.sim.apply_service_reply(&[PhysicsResult {
+		query: 999,
+		hit: Hit::World,
+		point: Vector3::ZERO,
+	}]);
+	let summary = a.sim.step(&StepInput {
+		dt: DT,
+		player_inputs: &[],
+		body_reports: &[],
+	});
+	assert_eq!(summary.unknown_results, 1);
+}
+
+#[test]
+fn dead_player_idles_then_respawns_at_spawn() {
+	let mut a = arena();
+	let (monster, _) = a.spawn("wanderer", 0.0, 1.5, false);
+	let defs = a.sim.definitions.clone().unwrap();
+	let mut events = Vec::new();
+	mythic_combat::damage::apply_damage(&mut a.sim.world, &defs, a.hero, 1000.0, Some(monster), &mut events)
+		.unwrap();
+	assert!(died(&events, a.hero));
+	let view = a.sim.player_view(a.player).unwrap();
+	assert!(!view.alive);
+	assert_eq!(view.respawn_in, PLAYER_RESPAWN_DELAY);
+
+	// A corpse ignores input: no movement, no attacks.
+	let mut input = a.input();
+	input.move_local = Vector2::new(0.0, 1.0);
+	input.use_primary = true;
+	let events = a.step(Some(input), false);
+	assert_eq!(a.sim.commands()[0].velocity.y, 0.0);
+	assert!(!events.iter().any(|e| matches!(e, SimEvent::Activated { .. })));
+
+	let events = a.run(PLAYER_RESPAWN_DELAY as f32, false);
+	let spawned = events.iter().find_map(|e| match e {
+		SimEvent::BodySpawned { body, character, pose } => Some((*body, *character, *pose)),
+		_ => None,
+	});
+	let (body, character, pose) = spawned.expect("respawned");
+	assert_eq!(character, a.hero);
+	assert_ne!(body, a.hero_body);
+	assert_eq!(pose.x, -5.0);
+	let view = a.sim.player_view(a.player).unwrap();
+	assert!(view.alive);
+	assert_eq!(view.health, 100.0);
+	// The new body walks again.
+	a.step(Some(input), false);
+	let command = a.sim.commands().iter().find(|c| c.body == body).unwrap();
+	assert_eq!(command.velocity.y, 5.0);
+}
+
+/// A second local player (splitscreen): its own controller, character, body and spawn.
+fn add_player(a: &mut Arena, spawn: Pose) -> (PlayerId, CharacterId, BodyId) {
+	let defs = a.sim.definitions.clone().unwrap();
+	let w = &mut a.sim.world;
+	let (player, controller) = create_player(w);
+	let character = create_character(w, &defs, "player").unwrap();
+	assign_character(w, player, character).unwrap();
+	set_player_spawn(w, player, spawn).unwrap();
+	let body = spawn_body(w, character, spawn).unwrap();
+	possess(w, controller, body).unwrap();
+	(player, character, body)
+}
+
+#[test]
+fn each_players_input_drives_only_its_own_body() {
+	let mut a = arena();
+	let (p2, _, p2_body) = add_player(&mut a, Pose { x: 2.0, ..Pose::default() });
+	let mut first = a.input();
+	first.move_local = Vector2::new(0.0, 1.0);
+	let mut second = a.input();
+	second.player = p2;
+	second.move_local = Vector2::new(1.0, 0.0);
+	a.step_all(&[first, second], false);
+	let velocity = |a: &Arena, body: BodyId| a.sim.commands().iter().find(|c| c.body == body).unwrap().velocity;
+	assert_eq!((velocity(&a, a.hero_body).x, velocity(&a, a.hero_body).y), (0.0, 5.0));
+	assert_eq!((velocity(&a, p2_body).x, velocity(&a, p2_body).y), (5.0, 0.0));
+	// Only the second player moves.
+	a.step_all(&[second], false);
+	assert_eq!(velocity(&a, a.hero_body).y, 0.0);
+	assert_eq!(velocity(&a, p2_body).x, 5.0);
+}
+
+#[test]
+fn each_player_respawns_at_its_own_spawn() {
+	let mut a = arena();
+	let (p2, p2_character, _) = add_player(&mut a, Pose { x: 2.0, y: 3.0, ..Pose::default() });
+	let defs = a.sim.definitions.clone().unwrap();
+	let mut events = Vec::new();
+	for character in [a.hero, p2_character] {
+		mythic_combat::damage::apply_damage(&mut a.sim.world, &defs, character, 1000.0, None, &mut events).unwrap();
+	}
+	let events = a.run(PLAYER_RESPAWN_DELAY as f32 + 0.1, false);
+	let spawn_of = |character: CharacterId| {
+		events.iter().find_map(|e| match e {
+			SimEvent::BodySpawned { character: c, pose, .. } if *c == character => Some(*pose),
+			_ => None,
+		})
+	};
+	assert_eq!(spawn_of(a.hero).map(|p| p.x), Some(-5.0));
+	assert_eq!(spawn_of(p2_character).map(|p| (p.x, p.y)), Some((2.0, 3.0)));
+	assert!(a.sim.player_view(a.player).unwrap().alive);
+	assert!(a.sim.player_view(p2).unwrap().alive);
+}
+
+#[test]
+fn player_view_shows_slots_and_cooldowns() {
+	let mut a = arena();
+	let defs = a.sim.definitions.clone().unwrap();
+	let view = a.sim.player_view(a.player).unwrap();
+	let name = |d: Option<usize>| d.map(|i| defs.accessories[i].id.as_str());
+	assert_eq!(view.selected_slot, Some(0));
+	assert_eq!(name(view.equipped), Some("sword"));
+	assert_eq!(
+		view.slots.map(|s| name(s.definition)),
+		[Some("sword"), Some("missile_wand"), Some("dash"), None]
+	);
+	assert_eq!((view.health, view.health_max, view.stamina_max), (100.0, 100.0, 100.0));
+	let mut dash = a.input();
+	dash.select_slot = Some(2);
+	dash.use_primary = true;
+	a.step(Some(dash), false);
+	let view = a.sim.player_view(a.player).unwrap();
+	assert_eq!(view.selected_slot, Some(2));
+	assert_eq!(view.stamina, 70.0);
+	// One 1/60 s step of the 5 s cooldown has not elapsed yet (cooldowns tick before use).
+	assert_eq!(view.slots[2].cooldown, 1.0);
+	assert_eq!(view.slots[0].cooldown, 0.0);
+	assert!(a.sim.player_view(PlayerId(9)).is_none());
+}
+
+/// 60 m square floor at z = 0.
+fn floor(sim: &mut Sim) {
+	let h = 30.0;
+	let vertices = [
+		Vector3::new(-h, -h, 0.0),
+		Vector3::new(h, -h, 0.0),
+		Vector3::new(h, h, 0.0),
+		Vector3::new(-h, h, 0.0),
+	];
+	sim.build_navigation(&vertices, &[[0, 1, 2], [0, 2, 3]], &NavBuildConfig::default()).expect("navmesh");
+}
+
+fn activations(events: &[SimEvent], character: CharacterId) -> Vec<ActivationKind> {
+	events
+		.iter()
+		.filter_map(|e| match e {
+			SimEvent::Activated { character: c, kind, .. } if *c == character => Some(*kind),
+			_ => None,
+		})
+		.collect()
+}
+
+#[test]
+fn wanderer_closes_in_and_claws_the_player() {
+	let mut a = arena();
+	floor(&mut a.sim);
+	let (wanderer, _) = a.spawn("wanderer", 0.0, 8.0, true);
+	let events = a.run(5.0, true);
+	let kinds = activations(&events, wanderer);
+	assert!(!kinds.is_empty(), "never attacked");
+	assert!(kinds.iter().all(|k| *k == ActivationKind::Melee));
+	// Claws: 10 damage, 1 s cooldown, so a few hits in the time left after closing in.
+	let health = a.health(a.hero);
+	assert!((60.0..100.0).contains(&health), "health {health}");
+}
+
+#[test]
+fn spitter_spits_from_afar_and_claws_up_close() {
+	let mut a = arena();
+	floor(&mut a.sim);
+	let (spitter, spitter_body) = a.spawn("spitter", 0.0, 15.0, true);
+	let events = a.run(1.0, false);
+	assert_eq!(activations(&events, spitter).first(), Some(&ActivationKind::Missile));
+	// Up close (and with spit cooling down) it switches to its claws.
+	a.sim.world.body_mut(spitter_body).unwrap().pose.y = 1.2;
+	let events = a.run(1.0, false);
+	assert!(activations(&events, spitter).contains(&ActivationKind::Melee), "{events:?}");
+	assert!(a.health(a.hero) < 100.0);
+}
+
+#[test]
+fn ai_ignores_the_dead() {
+	let mut a = arena();
+	floor(&mut a.sim);
+	let (wanderer, _) = a.spawn("wanderer", 0.0, 1.2, true);
+	let defs = a.sim.definitions.clone().unwrap();
+	// No respawn for this test: forget the spawn.
+	a.sim.world.players[0].spawn = None;
+	let mut events = Vec::new();
+	mythic_combat::damage::apply_damage(&mut a.sim.world, &defs, a.hero, 1000.0, None, &mut events).unwrap();
+	let events = a.run(2.0, false);
+	assert!(activations(&events, wanderer).is_empty());
+	let attacking_hero = a.sim.world.controllers.iter().any(|c| {
+		matches!(&c.kind, ControllerKind::Ai(i) if i.decision.goal == Goal::Attack { target: a.hero })
+	});
+	assert!(!attacking_hero);
+}

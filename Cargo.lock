@@ -54,6 +54,69 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
+name = "mythic_accessories"
+version = "0.1.0"
+dependencies = [
+ "mythic_definitions",
+ "mythic_ids",
+ "mythic_resourceful",
+ "mythic_world",
+]
+
+[[package]]
+name = "mythic_ai"
+version = "0.1.0"
+dependencies = [
+ "mythic_factions",
+ "mythic_ids",
+ "mythic_math",
+ "mythic_nav",
+]
+
+[[package]]
+name = "mythic_characters"
+version = "0.1.0"
+dependencies = [
+ "mythic_accessories",
+ "mythic_ai",
+ "mythic_data",
+ "mythic_definitions",
+ "mythic_ids",
+ "mythic_math",
+ "mythic_resourceful",
+ "mythic_world",
+]
+
+[[package]]
+name = "mythic_combat"
+version = "0.1.0"
+dependencies = [
+ "mythic_characters",
+ "mythic_definitions",
+ "mythic_factions",
+ "mythic_ids",
+ "mythic_math",
+ "mythic_resourceful",
+ "mythic_world",
+]
+
+[[package]]
+name = "mythic_data"
+version = "0.1.0"
+
+[[package]]
+name = "mythic_definitions"
+version = "0.1.0"
+dependencies = [
+ "mythic_ai",
+ "mythic_data",
+ "mythic_factions",
+ "mythic_resourceful",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "mythic_dice"
 version = "0.1.0"
 dependencies = [
@@ -66,6 +129,19 @@ version = "0.1.0"
 dependencies = [
  "mythic_dice",
 ]
+
+[[package]]
+name = "mythic_factions"
+version = "0.1.0"
+dependencies = [
+ "mythic_data",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "mythic_ids"
+version = "0.1.0"
 
 [[package]]
 name = "mythic_math"
@@ -86,10 +162,29 @@ version = "0.1.0"
 name = "mythic_sim"
 version = "0.1.0"
 dependencies = [
+ "mythic_accessories",
+ "mythic_ai",
+ "mythic_characters",
+ "mythic_combat",
+ "mythic_data",
+ "mythic_definitions",
+ "mythic_ids",
+ "mythic_math",
  "mythic_nav",
  "mythic_resourceful",
- "serde",
- "serde_json",
+ "mythic_world",
+]
+
+[[package]]
+name = "mythic_world"
+version = "0.1.0"
+dependencies = [
+ "mythic_ai",
+ "mythic_definitions",
+ "mythic_factions",
+ "mythic_ids",
+ "mythic_math",
+ "mythic_resourceful",
 ]
 
 [[package]]

@@ -1,0 +1,8 @@
+[package]
+name = "mythic_ids"
+version.workspace = true
+edition.workspace = true
+description = "Plain-data entity ids for the simulation and their counters"
+license.workspace = true
+
+[dependencies]

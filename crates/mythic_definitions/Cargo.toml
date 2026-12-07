@@ -1,0 +1,18 @@
+[package]
+name = "mythic_definitions"
+version.workspace = true
+edition.workspace = true
+description = "The definition set a game loads from data: stats, characters, accessories, factions, loadout size"
+license.workspace = true
+
+[dependencies]
+mythic_ai = { workspace = true }
+mythic_data = { workspace = true }
+mythic_factions = { workspace = true }
+mythic_resourceful = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[features]
+# Exposes shipped_definitions / shipped_documents (Marloth fixture data) to other crates' tests.
+fixtures = []

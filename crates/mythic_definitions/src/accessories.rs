@@ -1,0 +1,453 @@
+//! Accessory definitions (`data/accessories.json`): parsing and validation.
+//!
+//! An accessory is an effect container. Each effect has one trigger and one kind;
+//! kinds are a closed set applied by pure functions in `mythic_accessories`.
+//! See marloth-rogue-godot docs/technical/features/gameplay/accessories.md.
+
+use mythic_data::DefinitionError;
+use mythic_resourceful::{stat_id, Cost, ModifierOp, StatId, StatKind, StatRegistry};
+use serde::Deserialize;
+
+pub const ACCESSORIES_DOCUMENT: &str = "accessories";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Trigger {
+	/// Always on while the accessory is held (stat modifiers).
+	Passive,
+	/// Every sim step, scaled by dt.
+	Tick,
+	/// Once when the accessory is added.
+	Addition,
+	/// Once when the accessory is removed (including expiry).
+	Removal,
+	/// When the holder uses its primary action.
+	Primary,
+	/// When the holder uses its secondary action.
+	Secondary,
+}
+
+impl Trigger {
+	pub fn is_activated(self) -> bool {
+		matches!(self, Trigger::Primary | Trigger::Secondary)
+	}
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum EffectKind {
+	Modifier { stat: StatId, op: ModifierOp, amount: f64 },
+	ResourceRate { resource: StatId, per_second: f64 },
+	ModifyResource { resource: StatId, amount: f64 },
+	/// `accessory` indexes `Definitions.accessories`; `None` duration = permanent.
+	AddAccessory { accessory: usize, duration: Option<f64> },
+	/// Strike everything in a sphere of radius `range / 2` centred `range / 2` ahead
+	/// of the holder's head (Unreal `meleeAttack`); or, with an `arc` (radians, horizontal,
+	/// centred on the aim's heading), a slash striking every body within `range` of the
+	/// head whose capsule reaches into that sector. Hits resolve through physics services.
+	Melee { damage: f64, range: f32, arc: Option<f32> },
+	/// Launch a missile along the aim at `speed` m/s that flies at most `range` m.
+	Missile { damage: f64, speed: f32, range: f32 },
+}
+
+impl EffectKind {
+	/// Reach of an attack kind, m; `None` for kinds that do not hit others.
+	pub fn attack_range(self) -> Option<f32> {
+		match self {
+			EffectKind::Melee { range, .. } | EffectKind::Missile { range, .. } => Some(range),
+			_ => None,
+		}
+	}
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct EffectDefinition {
+	pub trigger: Trigger,
+	pub kind: EffectKind,
+	/// Paid on activation (activated triggers only).
+	pub cost: Vec<Cost>,
+	/// Seconds before the effect can be activated again (activated triggers only).
+	pub cooldown: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OnDuplicate {
+	/// Keep one instance; its remaining time becomes the longer of the two (permanent wins).
+	Extend,
+	/// Add another instance.
+	Stack,
+	/// Keep the existing instance unchanged.
+	Ignore,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct AccessoryDefinition {
+	pub id: String,
+	pub tags: Vec<String>,
+	pub on_duplicate: OnDuplicate,
+	pub effects: Vec<EffectDefinition>,
+}
+
+impl AccessoryDefinition {
+	/// Has a `primary` or `secondary` effect, so it can be equipped and used.
+	pub fn is_activatable(&self) -> bool {
+		self.effects.iter().any(|e| e.trigger.is_activated())
+	}
+}
+
+pub fn accessory_index(accessories: &[AccessoryDefinition], id: &str) -> Option<usize> {
+	accessories.iter().position(|a| a.id == id)
+}
+
+// ---- Raw JSON ----
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawDocument {
+	accessories: Vec<RawAccessory>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawAccessory {
+	id: String,
+	#[serde(default)]
+	tags: Vec<String>,
+	on_duplicate: Option<String>,
+	#[serde(default)]
+	effects: Vec<RawEffect>,
+	#[allow(dead_code)]
+	description: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawEffect {
+	trigger: String,
+	kind: String,
+	stat: Option<String>,
+	op: Option<String>,
+	amount: Option<f64>,
+	resource: Option<String>,
+	per_second: Option<f64>,
+	accessory: Option<String>,
+	duration: Option<f64>,
+	damage: Option<f64>,
+	range: Option<f32>,
+	speed: Option<f32>,
+	/// Melee slash arc, degrees.
+	arc: Option<f32>,
+	#[serde(default)]
+	cost: Vec<RawCost>,
+	cooldown: Option<f64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawCost {
+	resource: String,
+	amount: f64,
+}
+
+fn error(message: impl Into<String>) -> DefinitionError {
+	DefinitionError {
+		document: ACCESSORIES_DOCUMENT.to_string(),
+		message: message.into(),
+	}
+}
+
+fn parse_trigger(value: &str) -> Option<Trigger> {
+	Some(match value {
+		"passive" => Trigger::Passive,
+		"tick" => Trigger::Tick,
+		"addition" => Trigger::Addition,
+		"removal" => Trigger::Removal,
+		"primary" => Trigger::Primary,
+		"secondary" => Trigger::Secondary,
+		_ => return None,
+	})
+}
+
+/// Context for messages: `accessory 'x' effect 0`.
+struct Where<'a> {
+	accessory: &'a str,
+	effect: usize,
+}
+
+impl Where<'_> {
+	fn err(&self, message: impl std::fmt::Display) -> DefinitionError {
+		error(format!("accessory '{}' effect {}: {message}", self.accessory, self.effect))
+	}
+}
+
+fn required<T: Clone>(at: &Where, field: &str, value: &Option<T>) -> Result<T, DefinitionError> {
+	value.clone().ok_or_else(|| at.err(format!("missing '{field}'")))
+}
+
+fn finite(at: &Where, field: &str, value: f64) -> Result<f64, DefinitionError> {
+	if value.is_finite() {
+		Ok(value)
+	} else {
+		Err(at.err(format!("'{field}' must be finite")))
+	}
+}
+
+fn non_negative(at: &Where, field: &str, value: f64) -> Result<f64, DefinitionError> {
+	let value = finite(at, field, value)?;
+	if value < 0.0 {
+		return Err(at.err(format!("'{field}' must not be negative")));
+	}
+	Ok(value)
+}
+
+fn positive(at: &Where, field: &str, value: f64) -> Result<f64, DefinitionError> {
+	let value = finite(at, field, value)?;
+	if value <= 0.0 {
+		return Err(at.err(format!("'{field}' must be positive")));
+	}
+	Ok(value)
+}
+
+fn positive_f32(at: &Where, field: &str, value: &Option<f32>) -> Result<f32, DefinitionError> {
+	Ok(positive(at, field, f64::from(required(at, field, value)?))? as f32)
+}
+
+fn stat_of_kind(
+	at: &Where,
+	registry: &StatRegistry,
+	key: &str,
+	want_resource: bool,
+) -> Result<StatId, DefinitionError> {
+	let id = stat_id(registry, key).ok_or_else(|| at.err(format!("unknown stat '{key}'")))?;
+	let is_resource = matches!(registry.definitions[id.index()].kind, StatKind::Resource { .. });
+	if is_resource != want_resource {
+		let expected = if want_resource { "a resource" } else { "an attribute" };
+		return Err(at.err(format!("'{key}' is not {expected}")));
+	}
+	Ok(id)
+}
+
+/// Fields each kind accepts (others must be absent, so typos and misplaced fields fail).
+fn check_fields(at: &Where, raw: &RawEffect, allowed: &[&str]) -> Result<(), DefinitionError> {
+	let present = [
+		("stat", raw.stat.is_some()),
+		("op", raw.op.is_some()),
+		("amount", raw.amount.is_some()),
+		("resource", raw.resource.is_some()),
+		("per_second", raw.per_second.is_some()),
+		("accessory", raw.accessory.is_some()),
+		("duration", raw.duration.is_some()),
+		("damage", raw.damage.is_some()),
+		("range", raw.range.is_some()),
+		("speed", raw.speed.is_some()),
+		("arc", raw.arc.is_some()),
+	];
+	for (field, is_present) in present {
+		if is_present && !allowed.contains(&field) {
+			return Err(at.err(format!("kind '{}' does not take '{field}'", raw.kind)));
+		}
+	}
+	Ok(())
+}
+
+fn parse_effect(
+	at: &Where,
+	raw: &RawEffect,
+	registry: &StatRegistry,
+	ids: &[String],
+) -> Result<EffectDefinition, DefinitionError> {
+	let trigger = parse_trigger(&raw.trigger).ok_or_else(|| at.err(format!("unknown trigger '{}'", raw.trigger)))?;
+	let (kind, allowed_triggers): (EffectKind, &[Trigger]) = match raw.kind.as_str() {
+		"modifier" => {
+			check_fields(at, raw, &["stat", "op", "amount"])?;
+			let op = match required(at, "op", &raw.op)?.as_str() {
+				"add" => ModifierOp::Add,
+				"percent" => ModifierOp::Percent,
+				other => return Err(at.err(format!("unknown op '{other}' (expected add or percent)"))),
+			};
+			(
+				EffectKind::Modifier {
+					stat: stat_of_kind(at, registry, &required(at, "stat", &raw.stat)?, false)?,
+					op,
+					amount: finite(at, "amount", required(at, "amount", &raw.amount)?)?,
+				},
+				&[Trigger::Passive],
+			)
+		}
+		"resource_rate" => {
+			check_fields(at, raw, &["resource", "per_second"])?;
+			(
+				EffectKind::ResourceRate {
+					resource: stat_of_kind(at, registry, &required(at, "resource", &raw.resource)?, true)?,
+					per_second: finite(at, "per_second", required(at, "per_second", &raw.per_second)?)?,
+				},
+				&[Trigger::Tick],
+			)
+		}
+		"modify_resource" => {
+			check_fields(at, raw, &["resource", "amount"])?;
+			(
+				EffectKind::ModifyResource {
+					resource: stat_of_kind(at, registry, &required(at, "resource", &raw.resource)?, true)?,
+					amount: finite(at, "amount", required(at, "amount", &raw.amount)?)?,
+				},
+				&[Trigger::Addition, Trigger::Removal, Trigger::Primary, Trigger::Secondary],
+			)
+		}
+		"add_accessory" => {
+			check_fields(at, raw, &["accessory", "duration"])?;
+			let target = required(at, "accessory", &raw.accessory)?;
+			let accessory = ids
+				.iter()
+				.position(|id| *id == target)
+				.ok_or_else(|| at.err(format!("unknown accessory '{target}'")))?;
+			let duration = match raw.duration {
+				Some(d) => {
+					let d = finite(at, "duration", d)?;
+					if d <= 0.0 {
+						return Err(at.err("'duration' must be positive (omit it for permanent)"));
+					}
+					Some(d)
+				}
+				None => None,
+			};
+			(
+				EffectKind::AddAccessory { accessory, duration },
+				&[Trigger::Addition, Trigger::Removal, Trigger::Primary, Trigger::Secondary],
+			)
+		}
+		"melee" => {
+			check_fields(at, raw, &["damage", "range", "arc"])?;
+			let arc = match raw.arc {
+				Some(degrees) if !(degrees.is_finite() && degrees > 0.0 && degrees <= 360.0) => {
+					return Err(at.err("'arc' must be in (0, 360] degrees"));
+				}
+				other => other.map(f32::to_radians),
+			};
+			(
+				EffectKind::Melee {
+					damage: positive(at, "damage", required(at, "damage", &raw.damage)?)?,
+					range: positive_f32(at, "range", &raw.range)?,
+					arc,
+				},
+				&[Trigger::Primary, Trigger::Secondary],
+			)
+		}
+		"missile" => {
+			check_fields(at, raw, &["damage", "range", "speed"])?;
+			(
+				EffectKind::Missile {
+					damage: positive(at, "damage", required(at, "damage", &raw.damage)?)?,
+					speed: positive_f32(at, "speed", &raw.speed)?,
+					range: positive_f32(at, "range", &raw.range)?,
+				},
+				&[Trigger::Primary, Trigger::Secondary],
+			)
+		}
+		other => return Err(at.err(format!("unknown kind '{other}'"))),
+	};
+	if !allowed_triggers.contains(&trigger) {
+		return Err(at.err(format!("kind '{}' cannot use trigger '{}'", raw.kind, raw.trigger)));
+	}
+	if !trigger.is_activated() && (!raw.cost.is_empty() || raw.cooldown.is_some()) {
+		return Err(at.err("'cost' and 'cooldown' only apply to primary/secondary triggers"));
+	}
+	let cost = raw
+		.cost
+		.iter()
+		.map(|c| {
+			Ok(Cost {
+				stat: stat_of_kind(at, registry, &c.resource, true)?,
+				amount: non_negative(at, "cost.amount", c.amount)?,
+			})
+		})
+		.collect::<Result<Vec<_>, DefinitionError>>()?;
+	let cooldown = non_negative(at, "cooldown", raw.cooldown.unwrap_or(0.0))?;
+	Ok(EffectDefinition {
+		trigger,
+		kind,
+		cost,
+		cooldown,
+	})
+}
+
+/// Reject cycles of addition-triggered `add_accessory` (adding would recurse forever).
+fn check_addition_cycles(accessories: &[AccessoryDefinition]) -> Result<(), DefinitionError> {
+	#[derive(Clone, Copy, PartialEq)]
+	enum Mark {
+		New,
+		Visiting,
+		Done,
+	}
+	fn visit(index: usize, accessories: &[AccessoryDefinition], marks: &mut [Mark]) -> Result<(), DefinitionError> {
+		match marks[index] {
+			Mark::Done => return Ok(()),
+			Mark::Visiting => {
+				return Err(error(format!(
+					"addition-triggered add_accessory cycle through '{}'",
+					accessories[index].id
+				)))
+			}
+			Mark::New => {}
+		}
+		marks[index] = Mark::Visiting;
+		for effect in &accessories[index].effects {
+			if let (Trigger::Addition, EffectKind::AddAccessory { accessory, .. }) = (effect.trigger, effect.kind) {
+				visit(accessory, accessories, marks)?;
+			}
+		}
+		marks[index] = Mark::Done;
+		Ok(())
+	}
+	let mut marks = vec![Mark::New; accessories.len()];
+	for index in 0..accessories.len() {
+		visit(index, accessories, &mut marks)?;
+	}
+	Ok(())
+}
+
+pub fn parse_accessories(bytes: &[u8], registry: &StatRegistry) -> Result<Vec<AccessoryDefinition>, DefinitionError> {
+	let raw: RawDocument = serde_json::from_slice(bytes).map_err(|e| error(e.to_string()))?;
+	let ids: Vec<String> = raw.accessories.iter().map(|a| a.id.clone()).collect();
+	for (i, id) in ids.iter().enumerate() {
+		if ids[..i].contains(id) {
+			return Err(error(format!("duplicate accessory '{id}'")));
+		}
+	}
+	let mut accessories = Vec::with_capacity(raw.accessories.len());
+	for accessory in &raw.accessories {
+		let on_duplicate = match accessory.on_duplicate.as_deref().unwrap_or("extend") {
+			"extend" => OnDuplicate::Extend,
+			"stack" => OnDuplicate::Stack,
+			"ignore" => OnDuplicate::Ignore,
+			other => {
+				return Err(error(format!(
+					"accessory '{}': unknown on_duplicate '{other}' (expected extend, stack or ignore)",
+					accessory.id
+				)))
+			}
+		};
+		let effects = accessory
+			.effects
+			.iter()
+			.enumerate()
+			.map(|(effect, raw)| {
+				parse_effect(
+					&Where {
+						accessory: &accessory.id,
+						effect,
+					},
+					raw,
+					registry,
+					&ids,
+				)
+			})
+			.collect::<Result<Vec<_>, _>>()?;
+		accessories.push(AccessoryDefinition {
+			id: accessory.id.clone(),
+			tags: accessory.tags.clone(),
+			on_duplicate,
+			effects,
+		});
+	}
+	check_addition_cycles(&accessories)?;
+	Ok(accessories)
+}
