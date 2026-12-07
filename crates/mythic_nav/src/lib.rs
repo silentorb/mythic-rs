@@ -1,12 +1,12 @@
 //! Upstream Recast / Detour / DetourCrowd behind a thin C shim (`shim/nav_shim.cpp`).
 //!
-//! The API is in **sim space**: right-handed Z-up, meters (see
-//! marloth-rogue-godot docs/technical/features/platform/coordinates.md). Recast is right-handed Y-up; the
+//! The API is in **sim space**: right-handed Z-up, meters (see docs/features/navigation.md,
+//! Coordinates). Recast is right-handed Y-up; the
 //! conversion lives only in this crate (`to_recast` / `from_recast`).
 //!
 //! One [`NavMesh`] owns the Detour navmesh, a query object and a crowd. It is a runtime
 //! resource, not plain data: not `Clone`, freed on drop. See
-//! marloth-rogue-godot docs/technical/features/platform/navigation.md.
+//! docs/features/navigation.md.
 
 use std::fmt;
 use std::os::raw::c_int;

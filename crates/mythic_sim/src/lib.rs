@@ -13,7 +13,7 @@
 //!   `mythic_combat::services`), `mythic_ai` (minds), `mythic_nav` (Recast/DetourCrowd).
 //!
 //! New systems go in their own crates, not here. See
-//! marloth-rogue-godot docs/technical/features/gameplay/players-characters-bodies.md.
+//! docs/features/world-and-characters.md.
 
 pub mod navigation;
 pub mod sim;

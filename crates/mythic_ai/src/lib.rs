@@ -11,7 +11,7 @@
 //! `mythic_characters::steering`.
 //!
 //! `schedule` spreads thinks across steps; DetourCrowd's path queue spreads path
-//! searches. See marloth-rogue-godot docs/technical/features/gameplay/ai.md.
+//! searches. See docs/features/ai.md.
 
 pub mod actuation;
 pub mod decision;
@@ -26,7 +26,7 @@ use mythic_nav::{MoveState, NavMesh};
 use timers::Timers;
 
 /// AI tuning from a character definition's optional `"ai"` object.
-/// See marloth-rogue-godot docs/technical/features/gameplay/ai.md.
+/// See docs/features/ai.md.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AiProfile {
 	/// Pursues known enemies (attack goal) instead of fleeing them.

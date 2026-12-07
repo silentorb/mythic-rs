@@ -1,8 +1,8 @@
-//! Physics services: spatial queries the sim asks Godot (Jolt) to answer.
+//! Physics services: spatial queries the sim asks the host's physics to answer.
 //!
 //! Each step the sim emits typed queries; the host answers them with results that the
 //! sim applies at the start of the next step (one physics frame of latency). A query
-//! with no results simply hit nothing. See marloth-rogue-godot docs/technical/features/platform/physics-services.md.
+//! with no results simply hit nothing. See docs/features/physics-services.md.
 
 use mythic_ids::{BodyId, CharacterId, MissileId};
 use mythic_math::{Vector2, Vector3};

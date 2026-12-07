@@ -1,6 +1,6 @@
 //! Plain-data records and the `World` tables that hold them.
 //!
-//! Associations (see marloth-rogue-godot docs/technical/features/gameplay/players-characters-bodies.md):
+//! Associations (see docs/features/world-and-characters.md):
 //! - Player → its own Player controller, and optionally a Character it plays.
 //! - Character → optionally one Body. A Character persists without a Body.
 //! - Body → exactly one Character (the one it embodies).

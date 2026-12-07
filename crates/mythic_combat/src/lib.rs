@@ -4,7 +4,7 @@
 //! `accessories::use_on_character` path for players and AI, then `attacks::dispatch`
 //! turns it into world state (a missile) or a physics query (a melee sweep). Hits come
 //! back from physics services the next step (`attacks::resolve`).
-//! See marloth-rogue-godot docs/technical/features/gameplay/combat.md.
+//! See docs/features/combat.md.
 
 pub mod attacks;
 pub mod damage;

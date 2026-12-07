@@ -1,0 +1,128 @@
+# Combat
+
+Attacks, damage, death, corpses and respawn. All rules live in `mythic_combat` (with its `services` query protocol; events in `mythic_world::events`); the host answers hit queries and presents the results.
+
+Related: [accessories](accessories.md) (attack effect kinds, slots), [physics services](physics-services.md) (hit queries), [AI](ai.md#combat), [world and characters](world-and-characters.md).
+
+Unreal inspiration (organization only): `Simulation/Combat` (`AttackEffect`, `Projectile`, `Attacking::meleeAttack`, `DamageApplication`), `UCharacterState::die`/`resurrect`, the player respawn timer, and Intelligence `getReadyAttackAccessory`.
+
+## Modules
+
+| Module | Role |
+|--------|------|
+| `mythic_combat` (crate root) | `Aim { origin, direction }`, `eye(pose)` (pose + `EYE_HEIGHT` 1.6 m), `look_direction(yaw, pitch)` = `(-sin y·cos p, cos y·cos p, sin p)`, `look_aim`, `aim_at`, `TORSO_HEIGHT` 0.9 m |
+| `mythic_combat::attacks` | `dispatch` turns a used attack effect into a missile or a melee query; `resolve` applies last step's query results |
+| `mythic_combat::missiles` | `launch`, `advance` for the `Missile` records (`World.missiles`, defined in `mythic_world`) |
+| `mythic_combat::damage` | `apply_damage`, `can_harm` |
+| `mythic_combat::life` | `kill`, `update` (corpse and respawn timers), `respawn` |
+| `mythic_combat::services` | `PhysicsQuery` / `PhysicsResult` / `Purpose` |
+| `mythic_world::events` | `SimEvent`, `ActivationKind` |
+
+## Records
+
+| Field | Meaning |
+|-------|---------|
+| `Character.life: Life` | `Alive` or `Dead { respawn_in: Option<f64> }` (`None` = stays dead) |
+| `Character.slots: [Option<AccessoryId>; 4]`, `Character.equipped` | See [accessories](accessories.md#slots-and-equipping) |
+| `Body.corpse: Option<f64>` | Seconds until the corpse is removed; `None` while alive |
+| `Player.spawn: Option<Pose>` | Respawn pose (`mythic_characters::lifecycle::set_player_spawn`); the host sets it at bootstrap |
+| `World.missiles: Vec<Missile>` | `{ id: MissileId, owner, owner_body, position, velocity, damage, remaining_range }` |
+
+`CoreStats` gains `health` (must be a resource) and `armor` (must be an attribute).
+
+## Attacks
+
+A player's `use_primary`/`use_secondary` or an AI `ActionRequest` goes through `mythic_accessories::use_on_character` (life, body, cooldown and cost checks, payment, cooldown start). On `Used`, the sim looks up the effect kind and pushes `SimEvent::Activated { character, accessory, kind }`, then `attacks::dispatch`:
+
+- **Aim.** Players: `look_aim(body.pose)` (eye, yaw and reported pitch). AI: `aim_at(body.pose, target body + TORSO_HEIGHT)`.
+- **Melee** `{ damage, range, arc }`: without an `arc`, queues `Sphere { center: eye + aim·range/2, radius: range/2 }`; with one (a horizontal slash, e.g. the sword's 120°), queues `Sphere { center: eye, radius: range }` and records a `Sector` (eye XY, the aim's horizontal heading, `arc/2`). Either excludes the attacker's body, with `Purpose::Melee { attacker, damage, sector }`. An aim with no horizontal heading (straight up/down) slashes all round.
+- **Missile** `{ damage, speed, range }`: `launch` at the eye with `velocity = aim · speed`.
+
+Each step `missiles::advance`:
+1. drops missiles whose `remaining_range` is spent (their last segment has been resolved);
+2. moves each missile `min(speed·dt, remaining_range)` and queues `Ray { from, to }` over the swept segment, excluding the owner's body, with `Purpose::MissileSegment(id)`.
+
+Missiles are points: there is no radius. The presentation sphere is cosmetic.
+
+## Resolving hits
+
+At the start of each step, `attacks::resolve` matches the stored results to last step's pending purposes:
+
+- **Missile segment**: the first result removes the missile, pushes `MissileImpact { point }`, and damages the hit body's character if it is a living body. A world hit does no damage. No result: the missile flies on.
+- **Melee**: every distinct living body hit is damaged once; with a sector, only bodies whose capsule circle (`BODY_RADIUS` 0.35 m around the body's current XY) reaches into the wedge (`Sector::reaches`).
+- **Wounds**: an attack hit that deals damage (`DamageOutcome::Dealt`) also pushes `Wounded { target, point, direction }` after its `Damaged` (and any `Died`), for the blood effect. Missile: the impact point, along the missile's velocity. Melee: the torso surface facing the attacker (`TORSO_HEIGHT` up, `BODY_RADIUS` toward the attacker), travelling horizontally from the attacker's body to the target (the target's back-to-front facing if the attacker has no body). Damage that is not an attack hit (`queue_damage` / debug, and future minor sources) emits only `Damaged`: wounds are opt-in per damage path, not implied by `apply_damage`.
+- Results naming no pending query are counted in `StepSummary.unknown_results` (a host desync, skipped; hosts should report it).
+- Pending purposes always clear: a host that never answers simply makes missiles fly out their range and melee miss.
+
+## Damage
+
+`apply_damage(world, defs, target, amount, source, events) -> Result<DamageOutcome, SimError>`:
+
+1. `Ignored` when the target is dead or `!can_harm(source, target)`: self, or `Relationship::Ally`. A `None` source (debug, environment) harms anyone.
+2. `reduced = amount × (1 − clamp(armor, 0, 100) / 100)`; `Ignored` when ≤ 0.
+3. `mythic_characters::stat_ops::modify_resource(health, −reduced)` (clamped at 0). Pushes `Damaged { target, source, amount: dealt }`.
+4. `previous > 0 && current ≤ 0` calls `life::kill`, which returns `Dealt { amount, killed: true }`.
+
+## Death, corpses, respawn
+
+`kill`:
+- `Life::Dead { respawn_in: Some(PLAYER_RESPAWN_DELAY = 3 s) }` when a player plays the character and has a spawn; otherwise `None`.
+- The current body becomes a corpse (`corpse = Some(CORPSE_LIFETIME = 5 s)`). Its controller keeps possessing it (the camera stays).
+- Pushes `Died { character, body, killer }`.
+
+While dead or a corpse:
+- `use_on_character` reports `Unmet::DEAD`; slot selection is ignored.
+- `mythic_accessories::update_character` still expires durations and counts cooldowns but skips tick effects (no regeneration).
+- `build_commands` gives corpses an idle intent (they still fall).
+- AI: corpses are not observed, do not think and have no crowd agent.
+
+`life::update(dt)` each step (before accessories):
+1. Counts down respawn timers and calls `respawn` for those due:
+   - refill every bounded resource to its max, set `Alive`;
+   - detach the corpse (`character.body = None`; the corpse keeps `Body.character` for presentation);
+   - `spawn_body` at `Player.spawn`, `possess` with the player's controller;
+   - push `BodySpawned { body, character, pose }`.
+2. Counts down corpse timers and `despawn_body`s the expired, pushing `BodyRemoved { body }`.
+
+`mythic_characters::lifecycle::despawn_body` clears `character.body` only if it still points at that body, so removing an old corpse never unlinks the respawned body.
+
+## Step order
+
+`Sim::step`:
+1. clear events; `attacks::resolve` (last step's results); queued debug damage
+2. apply body reports
+3. `life::update`
+4. `accessories::update_all`
+5. player slot selects, then player activations (dispatching attacks)
+6. AI (`update_ai`; thinks may emit `ActionRequest`s), then AI activations
+7. `missiles::advance`
+8. intents and locomotion → commands
+9. store this step's queries and pending purposes
+
+## Views and events (host)
+
+- `Sim::events()`: `SimEvent`s from the last step.
+- `Sim::missiles()`.
+- `Sim::queries()`.
+- `Sim::player_view(player) -> Option<PlayerView>`: `{ character, health, health_max, stamina, stamina_max, alive, respawn_in, selected_slot, equipped (definition index), slots[4] { definition, cooldown fraction } }`. The cooldown fraction is the largest `remaining / cooldown` over the slot accessory's activated effects.
+- `Sim::queue_damage(character, amount)`: sourceless damage at the next step start (automation and debug).
+
+## Testing
+
+Unit tests (`cargo test -p mythic_combat -p mythic_ai -p mythic_sim`; the whole-step tests use fixture characters from a snapshot of Marloth's `data/`):
+
+- `mythic_combat::damage`: damage and kill once, armor percent, self and ally immunity
+- `mythic_combat::life`: AI corpse removal (stays dead), player respawn at spawn with full resources while the corpse lingers then goes
+- `mythic_combat::missiles`: flight, range cap, ray per step excluding the owner
+- `mythic_sim` `step_tests` (whole steps, with a stand-in physics service answering against body capsules and an optional wall):
+  - sword swing damages an enemy in front on the next step, misses behind, respects cooldown
+  - the sword slash strikes both sides of its 120° arc but not beside, behind or beyond reach
+  - a held primary reactivates the step its cooldown ends
+  - a sword hit wounds on the torso surface facing the attacker, along the swing; a missile hit wounds at its impact along its flight; sourceless damage does not wound
+  - missiles hit and kill; walls stop them without damage; unanswered missiles expire at their range
+  - unknown results are counted
+  - a dead player idles and cannot act, then respawns at its spawn
+  - `player_view` slots, selection and cooldowns
+  - the wanderer closes in and claws; the spitter spits from afar and claws up close; AI ignores the dead
+- `mythic_combat::services`: `Sector::reaches` inside the angle, outside unless the radius reaches in, full circle
+- `mythic_ai::actuation`: weapon choice by range and readiness; an attacker in range requests its weapon

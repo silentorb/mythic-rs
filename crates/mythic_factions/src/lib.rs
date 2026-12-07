@@ -2,7 +2,7 @@
 //!
 //! Port of Unreal `URelationshipUtility`: a character's own faction is an ally, listed
 //! pairs are symmetric, and unlisted pairs are neutral. A character without a faction
-//! (unaligned) is neutral to everyone. See marloth-rogue-godot docs/game/features/gameplay/factions.md.
+//! (unaligned) is neutral to everyone. See docs/features/ai.md (Factions).
 
 use mythic_data::DefinitionError;
 use serde::Deserialize;

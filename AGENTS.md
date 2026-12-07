@@ -6,6 +6,8 @@
 
 The name dates back to the author's earlier, self-built game engines. See [docs/overview.md](docs/overview.md).
 
+**Feature contracts** for the gameplay crates are in [docs/features/](docs/features/README.md): skim its trigger rows, then read only the matching doc. Update the contract in the same change as the code it describes.
+
 **Direction:** Mythic is growing from a thin set of general utilities into a specialized, high-level game engine layer for **3D first-person ARPGs**. Marloth Rogue and CompuQuest share the same core gameplay and differ mainly in setting and content, so most of Marloth Rogue's game code (its simulation already has: `marloth_sim` became the gameplay crates below) is expected to move here, and both games build on it. See [Direction](docs/overview.md#direction).
 
 | Crate | Role |

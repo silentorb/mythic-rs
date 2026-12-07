@@ -1,7 +1,7 @@
 //! Game data definitions loaded from JSON documents the host supplies (Marloth Rogue: `data/*.json`).
 //!
 //! The host reads the files and passes their bytes; loading is all-or-nothing.
-//! See marloth-rogue-godot docs/technical/features/gameplay/stats-resources.md.
+//! See docs/features/stats-resources.md.
 
 use crate::accessories::{accessory_index, parse_accessories, AccessoryDefinition, ACCESSORIES_DOCUMENT};
 use mythic_factions::{faction_id, parse_factions, FactionId, Factions, FACTIONS_DOCUMENT};

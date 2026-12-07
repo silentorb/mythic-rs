@@ -3,7 +3,7 @@
 //!
 //! A character's stat modifiers are *derived* from its accessories after every change
 //! (`refresh`), so adding and removing never needs paired undo arithmetic.
-//! See marloth-rogue-godot docs/technical/features/gameplay/accessories.md.
+//! See docs/features/accessories.md.
 
 use mythic_definitions::accessories::{accessory_index, EffectKind, OnDuplicate, Trigger};
 use mythic_definitions::Definitions;

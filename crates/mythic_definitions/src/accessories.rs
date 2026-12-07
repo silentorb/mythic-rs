@@ -2,7 +2,7 @@
 //!
 //! An accessory is an effect container. Each effect has one trigger and one kind;
 //! kinds are a closed set applied by pure functions in `mythic_accessories`.
-//! See marloth-rogue-godot docs/technical/features/gameplay/accessories.md.
+//! See docs/features/accessories.md.
 
 use mythic_data::DefinitionError;
 use mythic_resourceful::{stat_id, Cost, ModifierOp, StatId, StatKind, StatRegistry};

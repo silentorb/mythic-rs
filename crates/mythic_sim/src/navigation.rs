@@ -1,6 +1,6 @@
 //! The sim's navigation resource: one `mythic_nav::NavMesh` (navmesh + query + crowd)
 //! and the crowd agent of each body. Runtime state, not plain data; it lives beside
-//! the `World` records in `Sim`. See marloth-rogue-godot docs/technical/features/platform/navigation.md.
+//! the `World` records in `Sim`. See docs/features/navigation.md.
 
 use mythic_ai::NavRequest;
 use mythic_ids::BodyId;

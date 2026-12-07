@@ -48,5 +48,6 @@ cargo test
 ## Docs
 
 - [docs/overview.md](docs/overview.md): what Mythic is, its history, the crate map, and the porting plan
+- [docs/features/](docs/features/README.md): feature contracts for the gameplay crates (world and characters, stats, accessories, AI, combat, locomotion, navigation, physics services)
 - [docs/rust-style.md](docs/rust-style.md): Rust style for these crates
 - [AGENTS.md](AGENTS.md): conventions for agents working in this repo
