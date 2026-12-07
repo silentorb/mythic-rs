@@ -1,6 +1,6 @@
 # mythic-rs
 
-**Mythic** is a suite of focused Rust libraries that add high-level game functionality on top of existing game engines: seeded dice, vector math, distribution helpers, data-defined stats and resources, and more as they are ported.
+**Mythic** is a suite of focused Rust libraries that add high-level game functionality on top of existing game engines: seeded dice, vector math, distribution helpers, data-defined stats and resources, and more as they are ported. It is growing into a high-level engine layer for 3D first-person ARPGs, holding the core gameplay that Marloth Rogue and CompuQuest share.
 
 The libraries are engine-agnostic. They have no Godot or Unreal APIs, and hosts call them from their own Rust code or wrap them behind a C ABI.
 
@@ -28,7 +28,7 @@ Current consumers: **margen** (world generation) and **marloth** (`marloth_sim`)
 
 ## Build
 
-Requires a Rust toolchain.
+Requires a Rust toolchain, or use the repo's own image in [`docker/mythic-rs/`](docker/mythic-rs/Dockerfile).
 
 ```bash
 cargo test

@@ -4,6 +4,15 @@
 
 **Mythic** is a suite of focused libraries that add high-level game functionality on top of an existing game engine: seeded randomness, math, distribution helpers, data-defined stats and resources, and future utilities in the same spirit. They are engine-agnostic, and each host decides how to bind them to its engine.
 
+## Direction
+
+Mythic is expanding from a thin set of general utilities into a specialized, high-level **game engine layer for 3D first-person ARPGs**, sitting between the host engine (Godot) and each game.
+
+- **Two games, one core.** Marloth Rogue and CompuQuest have the same core gameplay and differ mainly in setting and content. The shared core lives here; each game repo keeps its setting, content, and the glue specific to it.
+- **Source of the core.** Most of Marloth Rogue's game code (`marloth_sim` and the other crates under its `native/`) is expected to move here over time, as genre-level crates. CompuQuest is built on those crates rather than on a copy of Marloth's code.
+- **Still engine-agnostic.** The crates keep to Rust with no engine APIs. Where shared Godot-side glue (GDExtension, scenes) should live is not decided yet; today it stays in each game.
+- **Same crate policy.** Moved code is split into focused crates by concern, with no umbrella or facade crate, and anything setting-specific stays behind as data or game code.
+
 ## History
 
 "Mythic" was originally the name of entire game engines. Over the years there were several Mythic implementations, each a self-built engine. When development moved to existing engines (first Unreal, now Godot), Mythic became a thinner layer of reusable game functionality that sits on top of the engine instead of replacing it.
@@ -36,6 +45,7 @@ The inline/fixed SmallVector containers from the C++ code are **not** reimplemen
 |------|------|
 | margen | `mythic_math`, `mythic_dice`, `mythic_distribution` (generation pipeline, `margen_ffi`) |
 | marloth | `mythic_resourceful` (`marloth_sim` character stats and accessories) |
+| compuquest-godot | Planned: the same core as marloth (see [Direction](#direction)) |
 
 ## Not ported yet
 

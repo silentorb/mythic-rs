@@ -6,6 +6,8 @@
 
 The name dates back to the author's earlier, self-built game engines. See [docs/overview.md](docs/overview.md).
 
+**Direction:** Mythic is growing from a thin set of general utilities into a specialized, high-level game engine layer for **3D first-person ARPGs**. Marloth Rogue and CompuQuest share the same core gameplay and differ mainly in setting and content, so most of Marloth Rogue's game code (today in `marloth_sim` and its siblings) is expected to move here, and both games build on it. See [Direction](docs/overview.md#direction).
+
 | Crate | Role |
 |-------|------|
 | `mythic_math` | Integer and `f32` vectors |
@@ -19,6 +21,7 @@ Sibling repos take Cargo **path** dependencies on `../mythic-rs/crates/<crate>`:
 
 - **margen**: world generation (`mythic_math`, `mythic_dice`, `mythic_distribution`)
 - **marloth**: `native/crates/marloth_sim` (`mythic_resourceful`)
+- **compuquest-godot** (planned): built on the same core as marloth
 
 Changing a public API here can break both. Before declaring work done, run `cargo test` here **and** in each consumer whose dependencies you touched (margen: `cargo test`; marloth: `cargo test` in `native/`).
 
@@ -26,7 +29,7 @@ Changing a public API here can break both. Before declaring work done, run `carg
 
 - **Rust style:** [docs/rust-style.md](docs/rust-style.md): plain data, free functions, flat steps, `Result` for expected failures.
 - **Crate policy:** many small crates. Each Unreal module becomes at least one crate, and catch-alls such as MythicSimulation are split by concern. **Forbidden:** umbrella or facade crates (`mythic`, `mythic_simulation`).
-- **Game-agnostic:** no game-specific names, data, or rules. Callers provide definitions as data. Game logic belongs in the game repo (for example marloth's `marloth_sim`).
+- **Genre-specific, game-agnostic:** core first-person ARPG gameplay (the rules and systems both games share) belongs here. Setting and content don't: no game-specific names, data or tuning. Callers provide definitions as data, and each game repo keeps only what is specific to its setting and content.
 - **Numbers:** prefer `f64` for game quantities (stats, resources, rates). Don't add integer fixed-point.
 - **Dependencies:** declare third-party versions and inter-crate paths (only for crates something here depends on) in the root `[workspace.dependencies]`, and use `{ workspace = true }` in crates. Keep third-party dependencies minimal.
 - **Coordinates:** spatial helpers assume **right-handed Z-up** (+X right, +Y north/forward, +Z up), the same as margen. Hosts convert at their boundary.
@@ -42,4 +45,4 @@ The Unreal **Mythic** plugins (in the marloth workspace: `unreal-marloth-plugins
 cargo test
 ```
 
-In silentorb-workbench, run it in the Marloth Godot toolchain service: `scripts/run -C ../mythic-rs marloth-godot cargo test` (from the workbench root).
+mythic-rs has its own toolchain image, [`docker/mythic-rs/`](docker/mythic-rs/Dockerfile) (stable Rust with clippy and rustfmt, nothing engine- or game-specific). In silentorb-workbench it runs as the `mythic-rs` service: `scripts/run -C ../mythic-rs mythic-rs cargo test` (from the workbench root). That is this repo's full verify; consumers then verify in their own images (margen and marloth: `cargo test` in `marloth-godot`). The service builds into a volume (`CARGO_TARGET_DIR`), not `target/`.
