@@ -2,6 +2,7 @@
 //! fixed speed for at most their range. Each step a missile moves and asks physics
 //! services for the first hit along the segment it swept; a hit removes it next step.
 
+use mythic_definitions::damage_types::DamageParts;
 use mythic_ids::{take_id, BodyId, CharacterId, MissileId};
 use mythic_math::Vector3;
 use mythic_world::{Missile, World};
@@ -15,7 +16,7 @@ pub struct Launch {
 	pub direction: Vector3,
 	pub speed: f32,
 	pub range: f32,
-	pub damage: f64,
+	pub damages: DamageParts,
 }
 
 pub fn launch(world: &mut World, launch: Launch) -> MissileId {
@@ -27,7 +28,7 @@ pub fn launch(world: &mut World, launch: Launch) -> MissileId {
 		owner_body: launch.owner_body,
 		position: launch.origin,
 		velocity: Vector3::new(d.x * speed, d.y * speed, d.z * speed),
-		damage: launch.damage,
+		damages: launch.damages,
 		remaining_range: launch.range,
 	});
 	id
@@ -78,13 +79,14 @@ mod tests {
 				direction: Vector3::new(0.0, 1.0, 0.0),
 				speed: 10.0,
 				range: 15.0,
-				damage: 5.0,
+				damages: DamageParts::single(None, 5.0),
 			},
 		);
 		let mut queries = Vec::new();
 		let mut pending = Vec::new();
 		advance(&mut world, 1.0, &mut queries, &mut pending);
 		assert_eq!(world.missiles[0].position, Vector3::new(0.0, 10.0, 0.0));
+		assert_eq!(world.missiles[0].damages, DamageParts::single(None, 5.0));
 		assert_eq!(
 			queries[0],
 			PhysicsQuery {

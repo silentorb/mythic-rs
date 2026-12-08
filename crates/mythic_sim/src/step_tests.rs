@@ -3,6 +3,7 @@
 
 use mythic_combat::life::{CORPSE_LIFETIME, PLAYER_RESPAWN_DELAY};
 use mythic_ai::Goal;
+use mythic_definitions::damage_types::{damage_type_id, DamageParts};
 use mythic_definitions::shipped_documents;
 use mythic_world::events::{ActivationKind, SimEvent};
 use mythic_ids::{BodyId, CharacterId, PlayerId};
@@ -213,9 +214,12 @@ fn sword_swing_damages_an_enemy_in_front_next_step() {
 	assert_eq!(a.health(monster), 100.0, "hits resolve the next step");
 	let events = a.step(None, false);
 	assert_eq!(a.health(monster), 75.0);
+	let physical = damage_type_id(&a.sim.definitions.as_ref().unwrap().damage_types, "physical");
+	assert!(physical.is_some());
 	assert!(events.contains(&SimEvent::Damaged {
 		target: monster,
 		source: Some(a.hero),
+		damage_type: physical,
 		amount: 25.0
 	}));
 	// Cooldown 0.5 s: an immediate second swing is refused.
@@ -312,7 +316,9 @@ fn sourceless_damage_does_not_wound() {
 	let hero = a.hero;
 	a.sim.queue_damage(hero, 10.0);
 	let events = a.step(None, false);
-	assert!(events.iter().any(|e| matches!(e, SimEvent::Damaged { target, .. } if *target == hero)));
+	assert!(events
+		.iter()
+		.any(|e| matches!(e, SimEvent::Damaged { target, damage_type: None, .. } if *target == hero)));
 	assert!(wounds(&events, hero).is_empty());
 }
 
@@ -430,7 +436,7 @@ fn dead_player_idles_then_respawns_at_spawn() {
 	let (monster, _) = a.spawn("wanderer", 0.0, 1.5, false);
 	let defs = a.sim.definitions.clone().unwrap();
 	let mut events = Vec::new();
-	mythic_combat::damage::apply_damage(&mut a.sim.world, &defs, a.hero, 1000.0, Some(monster), &mut events)
+	mythic_combat::damage::apply_damage(&mut a.sim.world, &defs, a.hero, &DamageParts::single(None, 1000.0), Some(monster), &mut events)
 		.unwrap();
 	assert!(died(&events, a.hero));
 	let view = a.sim.player_view(a.player).unwrap();
@@ -502,7 +508,7 @@ fn each_player_respawns_at_its_own_spawn() {
 	let defs = a.sim.definitions.clone().unwrap();
 	let mut events = Vec::new();
 	for character in [a.hero, p2_character] {
-		mythic_combat::damage::apply_damage(&mut a.sim.world, &defs, character, 1000.0, None, &mut events).unwrap();
+		mythic_combat::damage::apply_damage(&mut a.sim.world, &defs, character, &DamageParts::single(None, 1000.0), None, &mut events).unwrap();
 	}
 	let events = a.run(PLAYER_RESPAWN_DELAY as f32 + 0.1, false);
 	let spawn_of = |character: CharacterId| {
@@ -602,7 +608,7 @@ fn ai_ignores_the_dead() {
 	// No respawn for this test: forget the spawn.
 	a.sim.world.players[0].spawn = None;
 	let mut events = Vec::new();
-	mythic_combat::damage::apply_damage(&mut a.sim.world, &defs, a.hero, 1000.0, None, &mut events).unwrap();
+	mythic_combat::damage::apply_damage(&mut a.sim.world, &defs, a.hero, &DamageParts::single(None, 1000.0), None, &mut events).unwrap();
 	let events = a.run(2.0, false);
 	assert!(activations(&events, wanderer).is_empty());
 	let attacking_hero = a.sim.world.controllers.iter().any(|c| {

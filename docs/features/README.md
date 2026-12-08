@@ -10,10 +10,11 @@ Contracts are engine-agnostic: they say what the host supplies and receives, not
 | File | Read when… |
 |------|------------|
 | [world-and-characters.md](world-and-characters.md) | **Player / Character / Body / Controller** records and invariants (`mythic_world`), **possession** and player↔AI swap, the per-physics-frame **step pipeline** (`mythic_sim`), controllers and intents. |
-| [stats-resources.md](stats-resources.md) | **Attributes / resources** (health, stamina, walk speed…), the `f64` model and modifier fold (`mythic_resourceful`), the `stats` / `characters` **data documents** and loading (`mythic_definitions`), core stats, character stat operations. |
+| [stats-resources.md](stats-resources.md) | **Attributes / resources** (health, stamina, walk speed…), the `f64` model and modifier fold (`mythic_resourceful`), the `stats` / `characters` **data documents** and loading (the full document list) (`mythic_definitions`), core stats, character stat operations. |
 | [accessories.md](accessories.md) | **Accessories** (items, equipment, buffs, debuffs, traits, abilities): effect triggers and kinds, the `accessories` document and its validation, duplicates, durations and cooldowns, use and `UseOutcome`/`Unmet`, slots and equipping (`mythic_accessories`). |
 | [ai.md](ai.md) | **AI** (`mythic_ai`): `Intellect` knowledge / decision / actuation, steering, goals, think **scheduling across frames**, **factions** (`mythic_factions`), character AI profiles, what is not ported yet. |
-| [combat.md](combat.md) | **Combat** (`mythic_combat`): attack dispatch (melee spheres and slashes, missiles), hit resolution and wounds, damage, armor and allies, death, corpses, respawn, step order, `Sim` views and events. |
+| [combat.md](combat.md) | **Combat** (`mythic_combat`): attack dispatch (melee spheres and slashes, missiles), hit resolution and wounds, damage and allies, death, corpses, respawn, step order, `Sim` views and events. |
+| [damage-types.md](damage-types.md) | **Damage types** as data: the `damage_types` document, typed damage parts on attacks, resistances as attributes (armor included), per-part `Damaged` events, untyped debug damage, the C ABI's type ids. |
 | [locomotion.md](locomotion.md) | **Movement rules** (`mythic_characters::locomotion`): template-parity velocity, jump, strafe/backward multipliers, the sim-decides / host-collides split. |
 | [navigation.md](navigation.md) | **Pathfinding / navmesh / crowd** (`mythic_nav`, `mythic_sim::navigation`): upstream Recast + DetourCrowd, `RECAST_ROOT`, the Z-up API, body↔agent sync. |
 | [physics-services.md](physics-services.md) | **Physics services** (`mythic_combat::services`): the sim → host ray/sphere query protocol, one-step latency, result rules. |

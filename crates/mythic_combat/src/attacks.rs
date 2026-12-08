@@ -5,6 +5,7 @@ use super::damage::{apply_damage, DamageOutcome};
 use super::missiles::{launch, Launch};
 use super::{along, Aim, BODY_RADIUS, TORSO_HEIGHT};
 use mythic_definitions::accessories::EffectKind;
+use mythic_definitions::damage_types::DamageParts;
 use mythic_definitions::Definitions;
 use mythic_world::error::SimError;
 use mythic_world::events::SimEvent;
@@ -28,7 +29,7 @@ pub fn dispatch(
 	pending: &mut Vec<(u32, Purpose)>,
 ) {
 	match kind {
-		EffectKind::Melee { damage, range, arc } => {
+		EffectKind::Melee { damages, range, arc } => {
 			let id = take_id(&mut world.ids.next_query);
 			let (shape, sector) = match arc {
 				None => (
@@ -55,12 +56,12 @@ pub fn dispatch(
 				id,
 				Purpose::Melee {
 					attacker,
-					damage,
+					damages,
 					sector,
 				},
 			));
 		}
-		EffectKind::Missile { damage, speed, range } => {
+		EffectKind::Missile { damages, speed, range } => {
 			launch(
 				world,
 				Launch {
@@ -70,7 +71,7 @@ pub fn dispatch(
 					direction: aim.direction,
 					speed,
 					range,
-					damage,
+					damages,
 				},
 			);
 		}
@@ -93,7 +94,7 @@ fn slash_sector(aim: Aim, arc: f32) -> Option<Sector> {
 struct Blow {
 	target: CharacterId,
 	source: CharacterId,
-	amount: f64,
+	damages: DamageParts,
 	point: Vector3,
 	direction: Vector3,
 }
@@ -148,7 +149,7 @@ pub fn resolve(
 	let mut errors = Vec::new();
 	// Damage `target`; a blow that deals damage also wounds at `point` along `direction`.
 	let mut hurt = |world: &mut World, blow: Blow, events: &mut Vec<SimEvent>| {
-		match apply_damage(world, definitions, blow.target, blow.amount, Some(blow.source), events) {
+		match apply_damage(world, definitions, blow.target, &blow.damages, Some(blow.source), events) {
 			Ok(DamageOutcome::Dealt { .. }) => events.push(SimEvent::Wounded {
 				target: blow.target,
 				point: blow.point,
@@ -171,7 +172,7 @@ pub fn resolve(
 						let blow = Blow {
 							target,
 							source: missile.owner,
-							amount: missile.damage,
+							damages: missile.damages,
 							point: hit.point,
 							direction: unit_or(missile.velocity, Vector3::new(0.0, 1.0, 0.0)),
 						};
@@ -179,7 +180,7 @@ pub fn resolve(
 					}
 				}
 			}
-			Purpose::Melee { attacker, damage, sector } => {
+			Purpose::Melee { attacker, damages, sector } => {
 				let mut seen: Vec<BodyId> = Vec::new();
 				for hit in hits {
 					let Hit::Body(body) = hit.hit else { continue };
@@ -200,7 +201,7 @@ pub fn resolve(
 						let blow = Blow {
 							target,
 							source: attacker,
-							amount: damage,
+							damages,
 							point,
 							direction,
 						};

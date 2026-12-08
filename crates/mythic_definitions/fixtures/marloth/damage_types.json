@@ -1,0 +1,9 @@
+{
+    "damage_types": [
+        {
+            "id": "physical",
+            "description": "Blades, claws, missiles. Reduced by armor.",
+            "resisted_by": ["armor"]
+        }
+    ]
+}

@@ -5,6 +5,7 @@
 
 use mythic_accessories::{self as accessories, Action, UseOutcome};
 use mythic_definitions::accessories::EffectKind;
+use mythic_definitions::damage_types::DamageParts;
 use mythic_ai::{ActionRequest, AttackOption};
 use mythic_combat::{self as combat, attacks, life};
 use mythic_world::events::{ActivationKind, SimEvent};
@@ -250,7 +251,14 @@ impl Sim {
 		if let Some(definitions) = self.definitions.as_ref() {
 			for (character, amount) in self.queued_damage.drain(..) {
 				if let Err(e) =
-					combat::damage::apply_damage(&mut self.world, definitions, character, amount, None, &mut self.events)
+					combat::damage::apply_damage(
+						&mut self.world,
+						definitions,
+						character,
+						&DamageParts::single(None, amount),
+						None,
+						&mut self.events,
+					)
 				{
 					summary.errors.push((character, e));
 				}
@@ -303,8 +311,8 @@ impl Sim {
 		self.results.extend_from_slice(results);
 	}
 
-	/// Deal sourceless `amount` damage to `character` at the start of the next step
-	/// (debug and automation; events appear with that step).
+	/// Deal sourceless, untyped `amount` damage (no resistance applies) to `character` at
+	/// the start of the next step (debug and automation; events appear with that step).
 	pub fn queue_damage(&mut self, character: CharacterId, amount: f64) {
 		self.queued_damage.push((character, amount));
 	}

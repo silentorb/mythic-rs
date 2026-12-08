@@ -26,7 +26,7 @@
             "tags": ["weapon"],
             "description": "Primary action: a horizontal slash across a 120° arc.",
             "effects": [
-                { "trigger": "primary", "kind": "melee", "damage": 25, "range": 2.0, "arc": 120, "cooldown": 0.5 }
+                { "trigger": "primary", "kind": "melee", "damages": [ { "type": "physical", "amount": 25 } ], "range": 2.0, "arc": 120, "cooldown": 0.5 }
             ]
         },
         {
@@ -35,7 +35,7 @@
             "description": "Primary action: spend stamina to launch a missile.",
             "effects": [
                 {
-                    "trigger": "primary", "kind": "missile", "damage": 20, "speed": 20, "range": 40,
+                    "trigger": "primary", "kind": "missile", "damages": [ { "type": "physical", "amount": 20 } ], "speed": 20, "range": 40,
                     "cost": [ { "resource": "stamina", "amount": 10 } ],
                     "cooldown": 0.4
                 }
@@ -46,7 +46,7 @@
             "tags": ["weapon"],
             "description": "Primary action: a monster's melee swipe.",
             "effects": [
-                { "trigger": "primary", "kind": "melee", "damage": 10, "range": 1.8, "cooldown": 1.0 }
+                { "trigger": "primary", "kind": "melee", "damages": [ { "type": "physical", "amount": 10 } ], "range": 1.8, "cooldown": 1.0 }
             ]
         },
         {
@@ -54,7 +54,7 @@
             "tags": ["weapon"],
             "description": "Primary action: a monster's slow missile.",
             "effects": [
-                { "trigger": "primary", "kind": "missile", "damage": 8, "speed": 12, "range": 25, "cooldown": 1.5 }
+                { "trigger": "primary", "kind": "missile", "damages": [ { "type": "physical", "amount": 8 } ], "speed": 12, "range": 25, "cooldown": 1.5 }
             ]
         },
         {

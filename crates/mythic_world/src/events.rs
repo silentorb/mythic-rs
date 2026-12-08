@@ -1,6 +1,7 @@
 //! Things that happened during a step, for presentation (HUD, body nodes, effects).
 //! Rules never read these back; the host reads them after each step.
 
+use mythic_definitions::damage_types::DamageTypeId;
 use mythic_ids::{AccessoryId, BodyId, CharacterId};
 use mythic_math::Vector3;
 use crate::Pose;
@@ -16,10 +17,14 @@ pub enum ActivationKind {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum SimEvent {
-	/// `amount` is the health actually lost (after armor and clamping).
+	/// One per typed part of a blow that removed health: `amount` is the health that part
+	/// actually removed (after its type's resistances and clamping; when health bottoms
+	/// out, the parts share the clamped total in proportion). `damage_type: None` is
+	/// untyped damage (debug, environment).
 	Damaged {
 		target: CharacterId,
 		source: Option<CharacterId>,
+		damage_type: Option<DamageTypeId>,
 		amount: f64,
 	},
 	/// The character died; `body` became a corpse.

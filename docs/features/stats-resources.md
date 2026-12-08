@@ -1,6 +1,6 @@
 # Stats and resources
 
-Characters have data-defined **attributes** (unbounded numbers such as `walk_speed` or `armor`) and **resources** (values bounded by `[0, max]`, such as `health` or `gold`). Adding a stat means adding a JSON entry, not writing code. Code reads a stat by name only when a rule needs it (see [Core stats](#core-stats)).
+Characters have data-defined **attributes** (unbounded numbers such as `walk_speed` or a game's `armor`) and **resources** (values bounded by `[0, max]`, such as `health` or `gold`). Adding a stat means adding a JSON entry, not writing code. Code reads a stat by name only when a rule needs it (see [Core stats](#core-stats)).
 
 Related: [world and characters](world-and-characters.md) (records), [locomotion](locomotion.md) (movement), [accessories](accessories.md) (the only source of modifiers).
 
@@ -11,7 +11,7 @@ Related: [world and characters](world-and-characters.md) (records), [locomotion]
 | Generic machinery | `mythic_resourceful` (port of Unreal Mythic *Resourceful*) | Registry, `StatBlock`, modifier fold, clamping, resource changes, payment. No serde, no stat names. See [overview](../overview.md). |
 | Definitions | `mythic_definitions` | JSON schema, character definitions, core stats, loading. |
 | Character operations | `mythic_characters`: `stat_ops`, `locomotion` | Character-level operations, locomotion params. |
-| Data | The host's data documents (`stats`, `accessories`, `factions`, `characters`) | The actual stats, accessories ([accessories](accessories.md)) and characters. |
+| Data | The host's data documents (`stats`, `damage_types`, `accessories`, `factions`, `characters`) | The actual stats, damage types ([damage types](damage-types.md)), accessories ([accessories](accessories.md)) and characters. |
 
 ## Numbers
 
@@ -80,13 +80,12 @@ Code reads only these stats, resolved once at load. If one is missing, or is the
 |------|------|---------|
 | `walk_speed`, `jump_velocity`, `strafe_speed`, `backward_speed` | attribute | `LocomotionParams::from_stats` ([locomotion](locomotion.md)) |
 | `health` | resource | Damage and death ([combat](combat.md#damage)) |
-| `armor` | attribute | Percent damage reduction ([combat](combat.md#damage)) |
 
-Other stats (stamina, gold…) are data that accessories pay and change; `player_view` reads `health` and `stamina` for the HUD by name. Respawn refills every bounded resource.
+Resistances are not core stats: each damage type names the attributes that resist it ([damage types](damage-types.md)), so `armor` is whatever a game's data makes it. Other stats (stamina, gold…) are data that accessories pay and change; `player_view` reads `health` and `stamina` for the HUD by name. Respawn refills every bounded resource.
 
 ## Loading
 
-1. The host reads its data files and passes them to `Sim::load_definitions` (or `mythic_definitions::load_definitions`) as named documents (`stats`, `accessories`, `factions`, `characters`; `mythic_data::DataDocument`).
+1. The host reads its data files and passes them to `Sim::load_definitions` (or `mythic_definitions::load_definitions`) as named documents (`stats`, `damage_types`, `accessories`, `factions`, `characters`, all required; `mythic_data::DataDocument`).
 2. Loading is **all-or-nothing**. Errors name the document and the problem:
    - a JSON error
    - a duplicate key or id
@@ -94,6 +93,7 @@ Other stats (stamina, gold…) are data that accessories pay and change; `player
    - a `max` that isn't an attribute
    - an attribute/resource mismatch in a character
    - a missing core stat
+   - a damage type naming an unknown stat or a resource ([damage types](damage-types.md#the-damage_types-document))
    - a missing or unknown document
 3. On failure nothing is loaded; the host decides what that means (typically: no session).
 4. Loading is refused once characters exist (`LoadDefinitionsError::InUse`). Each world session creates a fresh sim and loads again.

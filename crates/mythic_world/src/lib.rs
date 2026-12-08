@@ -10,6 +10,7 @@ pub mod error;
 pub mod events;
 
 use mythic_ai::Intellect;
+use mythic_definitions::damage_types::DamageParts;
 use mythic_definitions::SLOT_COUNT;
 use mythic_factions::FactionId;
 use mythic_ids::{AccessoryId, BodyId, CharacterId, ControllerId, IdCounters, MissileId, PlayerId};
@@ -28,7 +29,8 @@ pub struct Missile {
 	pub position: Vector3,
 	/// m/s, RH Z-up.
 	pub velocity: Vector3,
-	pub damage: f64,
+	/// Typed parts dealt to the body it hits.
+	pub damages: DamageParts,
 	/// Metres it may still travel; it is removed once this reaches 0.
 	pub remaining_range: f32,
 }

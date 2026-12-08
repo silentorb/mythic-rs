@@ -15,4 +15,5 @@ mythic_resourceful = { workspace = true }
 mythic_world = { workspace = true }
 
 [dev-dependencies]
+mythic_data = { workspace = true }
 mythic_definitions = { workspace = true, features = ["fixtures"] }

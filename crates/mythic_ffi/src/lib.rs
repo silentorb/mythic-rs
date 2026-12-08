@@ -98,6 +98,8 @@ pub struct MythicSim {
     inner: Sim,
     /// Accessory definition ids as C strings (index = definition index), rebuilt on load.
     accessory_ids: Vec<CString>,
+    /// Damage type ids as C strings (index = `DamageTypeId`), rebuilt on load.
+    damage_type_ids: Vec<CString>,
 }
 
 #[no_mangle]
@@ -109,6 +111,7 @@ pub unsafe extern "C" fn mythic_sim_create(out_sim: *mut *mut MythicSim) -> c_in
     *out_sim = Box::into_raw(Box::new(MythicSim {
         inner: Sim::new(),
         accessory_ids: Vec::new(),
+        damage_type_ids: Vec::new(),
     }));
     STATUS_OK
 }
@@ -437,6 +440,9 @@ pub const MYTHIC_EVENT_ACTIVATED: u32 = 5;
 pub const MYTHIC_EVENT_MISSILE_IMPACT: u32 = 6;
 pub const MYTHIC_EVENT_WOUNDED: u32 = 7;
 
+/// `detail` of a DAMAGED event for untyped damage (debug, environment).
+pub const MYTHIC_DAMAGE_UNTYPED: u32 = u32::MAX;
+
 pub const MYTHIC_ACTIVATION_OTHER: u32 = 0;
 pub const MYTHIC_ACTIVATION_MELEE: u32 = 1;
 pub const MYTHIC_ACTIVATION_MISSILE: u32 = 2;
@@ -450,7 +456,8 @@ pub struct MythicEvent {
     pub body_id: u32,
     /// Damage source / killer character, or the activated accessory instance.
     pub other_id: u32,
-    /// MYTHIC_ACTIVATION_* for activations.
+    /// MYTHIC_ACTIVATION_* for activations; the damage type index (or
+    /// MYTHIC_DAMAGE_UNTYPED) for DAMAGED.
     pub detail: u32,
     /// Damage dealt.
     pub amount: f32,
@@ -483,11 +490,13 @@ impl From<&SimEvent> for MythicEvent {
             SimEvent::Damaged {
                 target,
                 source,
+                damage_type,
                 amount,
             } => {
                 out.kind = MYTHIC_EVENT_DAMAGED;
                 out.character_id = target.0;
                 out.other_id = source.map_or(0, |s| s.0);
+                out.detail = damage_type.map_or(MYTHIC_DAMAGE_UNTYPED, |t| u32::from(t.0));
                 out.amount = amount as f32;
             }
             SimEvent::Died {
@@ -753,7 +762,23 @@ pub unsafe extern "C" fn mythic_sim_accessory_definition_id(
         .map_or(ptr::null(), |id| id.as_ptr())
 }
 
-/// Sourceless damage to a character, applied at the start of the next step (debug/automation).
+/// Damage type id (e.g. "fire") for a DAMAGED event's `detail`; NULL for
+/// MYTHIC_DAMAGE_UNTYPED or out of range. Valid while the sim lives and its definitions are
+/// unchanged.
+#[no_mangle]
+pub unsafe extern "C" fn mythic_sim_damage_type_id(sim: *const MythicSim, index: u32) -> *const c_char {
+    if sim.is_null() {
+        return ptr::null();
+    }
+    let sim = &*sim;
+    usize::try_from(index)
+        .ok()
+        .and_then(|i| sim.damage_type_ids.get(i))
+        .map_or(ptr::null(), |id| id.as_ptr())
+}
+
+/// Sourceless, untyped damage to a character (no resistance applies), applied at the start
+/// of the next step (debug/automation).
 #[no_mangle]
 pub unsafe extern "C" fn mythic_sim_debug_damage(
     sim: *mut MythicSim,
@@ -900,6 +925,17 @@ pub unsafe extern "C" fn mythic_sim_load_definitions(
                     d.accessories
                         .iter()
                         .map(|a| CString::new(a.id.as_str()).unwrap_or_default())
+                        .collect()
+                })
+                .unwrap_or_default();
+            sim.damage_type_ids = sim
+                .inner
+                .definitions
+                .as_ref()
+                .map(|d| {
+                    d.damage_types
+                        .iter()
+                        .map(|t| CString::new(t.id.as_str()).unwrap_or_default())
                         .collect()
                 })
                 .unwrap_or_default();
@@ -1157,8 +1193,55 @@ pub unsafe extern "C" fn mythic_sim_controller_body(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mythic_definitions::damage_types::DamageTypeId;
     use mythic_combat::look_direction;
     use mythic_math::Vector3;
+
+    #[test]
+    fn damaged_event_carries_its_damage_type() {
+        let typed = MythicEvent::from(&SimEvent::Damaged {
+            target: CharacterId(3),
+            source: Some(CharacterId(5)),
+            damage_type: Some(DamageTypeId(2)),
+            amount: 7.5,
+        });
+        assert_eq!(typed.kind, MYTHIC_EVENT_DAMAGED);
+        assert_eq!((typed.character_id, typed.other_id, typed.detail), (3, 5, 2));
+        assert_eq!(typed.amount, 7.5);
+        let untyped = MythicEvent::from(&SimEvent::Damaged {
+            target: CharacterId(3),
+            source: None,
+            damage_type: None,
+            amount: 1.0,
+        });
+        assert_eq!((untyped.other_id, untyped.detail), (0, MYTHIC_DAMAGE_UNTYPED));
+    }
+
+    #[test]
+    fn damage_type_ids_resolve_after_loading() {
+        let fixture = mythic_definitions::shipped_documents();
+        let names: Vec<CString> = fixture.iter().map(|d| CString::new(d.name).unwrap()).collect();
+        let documents: Vec<MythicDataDocument> = fixture
+            .iter()
+            .zip(&names)
+            .map(|(d, name)| MythicDataDocument {
+                name: name.as_ptr(),
+                bytes: d.bytes.as_ptr(),
+                len: d.bytes.len(),
+            })
+            .collect();
+        unsafe {
+            let mut sim: *mut MythicSim = ptr::null_mut();
+            assert_eq!(mythic_sim_create(&mut sim), STATUS_OK);
+            assert!(mythic_sim_damage_type_id(sim, 0).is_null(), "nothing before loading");
+            assert_eq!(mythic_sim_load_definitions(sim, documents.as_ptr(), documents.len()), STATUS_OK);
+            let physical = mythic_sim_damage_type_id(sim, 0);
+            assert_eq!(std::ffi::CStr::from_ptr(physical).to_str(), Ok("physical"));
+            assert!(mythic_sim_damage_type_id(sim, 1).is_null());
+            assert!(mythic_sim_damage_type_id(sim, MYTHIC_DAMAGE_UNTYPED).is_null());
+            mythic_sim_destroy(sim);
+        }
+    }
 
     #[test]
     fn wounded_event_carries_the_blow_direction_as_a_look() {

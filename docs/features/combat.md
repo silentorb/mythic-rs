@@ -26,17 +26,17 @@ Unreal inspiration (organization only): `Simulation/Combat` (`AttackEffect`, `Pr
 | `Character.slots: [Option<AccessoryId>; 4]`, `Character.equipped` | See [accessories](accessories.md#slots-and-equipping) |
 | `Body.corpse: Option<f64>` | Seconds until the corpse is removed; `None` while alive |
 | `Player.spawn: Option<Pose>` | Respawn pose (`mythic_characters::lifecycle::set_player_spawn`); the host sets it at bootstrap |
-| `World.missiles: Vec<Missile>` | `{ id: MissileId, owner, owner_body, position, velocity, damage, remaining_range }` |
+| `World.missiles: Vec<Missile>` | `{ id: MissileId, owner, owner_body, position, velocity, damages, remaining_range }` (`damages`: typed parts, [damage types](damage-types.md)) |
 
-`CoreStats` gains `health` (must be a resource) and `armor` (must be an attribute).
+`CoreStats` gains `health` (must be a resource). Resistances are data: each damage type names its resisting attributes ([damage types](damage-types.md)).
 
 ## Attacks
 
 A player's `use_primary`/`use_secondary` or an AI `ActionRequest` goes through `mythic_accessories::use_on_character` (life, body, cooldown and cost checks, payment, cooldown start). On `Used`, the sim looks up the effect kind and pushes `SimEvent::Activated { character, accessory, kind }`, then `attacks::dispatch`:
 
 - **Aim.** Players: `look_aim(body.pose)` (eye, yaw and reported pitch). AI: `aim_at(body.pose, target body + TORSO_HEIGHT)`.
-- **Melee** `{ damage, range, arc }`: without an `arc`, queues `Sphere { center: eye + aim·range/2, radius: range/2 }`; with one (a horizontal slash, e.g. the sword's 120°), queues `Sphere { center: eye, radius: range }` and records a `Sector` (eye XY, the aim's horizontal heading, `arc/2`). Either excludes the attacker's body, with `Purpose::Melee { attacker, damage, sector }`. An aim with no horizontal heading (straight up/down) slashes all round.
-- **Missile** `{ damage, speed, range }`: `launch` at the eye with `velocity = aim · speed`.
+- **Melee** `{ damages, range, arc }`: without an `arc`, queues `Sphere { center: eye + aim·range/2, radius: range/2 }`; with one (a horizontal slash, e.g. the sword's 120°), queues `Sphere { center: eye, radius: range }` and records a `Sector` (eye XY, the aim's horizontal heading, `arc/2`). Either excludes the attacker's body, with `Purpose::Melee { attacker, damages, sector }`. An aim with no horizontal heading (straight up/down) slashes all round.
+- **Missile** `{ damages, speed, range }`: `launch` at the eye with `velocity = aim · speed`; the missile carries the typed parts to impact.
 
 Each step `missiles::advance`:
 1. drops missiles whose `remaining_range` is spent (their last segment has been resolved);
@@ -56,11 +56,11 @@ At the start of each step, `attacks::resolve` matches the stored results to last
 
 ## Damage
 
-`apply_damage(world, defs, target, amount, source, events) -> Result<DamageOutcome, SimError>`:
+`apply_damage(world, defs, target, damages: &DamageParts, source, events) -> Result<DamageOutcome, SimError>`. A blow is 1 to 4 typed parts; the types and their resistances are data ([damage types](damage-types.md)).
 
 1. `Ignored` when the target is dead or `!can_harm(source, target)`: self, or `Relationship::Ally`. A `None` source (debug, environment) harms anyone.
-2. `reduced = amount × (1 − clamp(armor, 0, 100) / 100)`; `Ignored` when ≤ 0.
-3. `mythic_characters::stat_ops::modify_resource(health, −reduced)` (clamped at 0). Pushes `Damaged { target, source, amount: dealt }`.
+2. Each part is reduced by its type's resisting attributes: `amount × Π (1 − min(r, 100) / 100)`, floored at 0. Untyped parts are not resisted. `Ignored` when the total is ≤ 0.
+3. `mythic_characters::stat_ops::modify_resource(health, −total)` (clamped at 0), once per blow. Pushes one `Damaged { target, source, damage_type, amount }` per part that removed health; when health bottoms out, the parts share the clamped total in proportion.
 4. `previous > 0 && current ≤ 0` calls `life::kill`, which returns `Dealt { amount, killed: true }`.
 
 ## Death, corpses, respawn
@@ -105,13 +105,13 @@ While dead or a corpse:
 - `Sim::missiles()`.
 - `Sim::queries()`.
 - `Sim::player_view(player) -> Option<PlayerView>`: `{ character, health, health_max, stamina, stamina_max, alive, respawn_in, selected_slot, equipped (definition index), slots[4] { definition, cooldown fraction } }`. The cooldown fraction is the largest `remaining / cooldown` over the slot accessory's activated effects.
-- `Sim::queue_damage(character, amount)`: sourceless damage at the next step start (automation and debug).
+- `Sim::queue_damage(character, amount)`: sourceless, untyped damage at the next step start (automation and debug).
 
 ## Testing
 
 Unit tests (`cargo test -p mythic_combat -p mythic_ai -p mythic_sim`; the whole-step tests use fixture characters from a snapshot of Marloth's `data/`):
 
-- `mythic_combat::damage`: damage and kill once, armor percent, self and ally immunity
+- `mythic_combat::damage`: damage and kill once; resistances per type (reduction, vulnerability, immunity, multiplying, untyped unresisted); per-part events and the shared clamped total; self and ally immunity ([damage types](damage-types.md#testing))
 - `mythic_combat::life`: AI corpse removal (stays dead), player respawn at spawn with full resources while the corpse lingers then goes
 - `mythic_combat::missiles`: flight, range cap, ray per step excluding the owner
 - `mythic_sim` `step_tests` (whole steps, with a stand-in physics service answering against body capsules and an optional wall):

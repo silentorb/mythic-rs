@@ -19,3 +19,6 @@ mythic_nav = { workspace = true }
 mythic_resourceful = { workspace = true }
 mythic_sim = { workspace = true }
 mythic_world = { workspace = true }
+
+[dev-dependencies]
+mythic_definitions = { workspace = true, features = ["fixtures"] }

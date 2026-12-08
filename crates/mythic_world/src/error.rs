@@ -18,6 +18,8 @@ pub enum SimError {
 	UnknownCharacterDefinition,
 	UnknownAccessory,
 	UnknownAccessoryDefinition,
+	/// A damage part names a type the definitions don't have.
+	UnknownDamageType,
 	/// The accessory has no primary/secondary effect, so it cannot be equipped.
 	NotActivatable,
 	/// A duration or time step was not a finite positive (or, for steps, non-negative) number.
@@ -45,6 +47,7 @@ impl fmt::Display for SimError {
 			SimError::UnknownCharacterDefinition => f.write_str("unknown character definition"),
 			SimError::UnknownAccessory => f.write_str("unknown accessory"),
 			SimError::UnknownAccessoryDefinition => f.write_str("unknown accessory definition"),
+			SimError::UnknownDamageType => f.write_str("unknown damage type"),
 			SimError::NotActivatable => f.write_str("accessory has no primary/secondary effect"),
 			SimError::InvalidDuration => f.write_str("invalid duration"),
 			SimError::Stats(e) => write!(f, "stats: {e}"),

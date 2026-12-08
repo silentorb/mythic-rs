@@ -92,6 +92,7 @@ name = "mythic_combat"
 version = "0.1.0"
 dependencies = [
  "mythic_characters",
+ "mythic_data",
  "mythic_definitions",
  "mythic_factions",
  "mythic_ids",

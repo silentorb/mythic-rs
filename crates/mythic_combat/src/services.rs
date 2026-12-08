@@ -4,6 +4,7 @@
 //! sim applies at the start of the next step (one physics frame of latency). A query
 //! with no results simply hit nothing. See docs/features/physics-services.md.
 
+use mythic_definitions::damage_types::DamageParts;
 use mythic_ids::{BodyId, CharacterId, MissileId};
 use mythic_math::{Vector2, Vector3};
 
@@ -46,7 +47,7 @@ pub enum Purpose {
 	/// `sector`: only bodies reaching into this horizontal slash are struck (all, if `None`).
 	Melee {
 		attacker: CharacterId,
-		damage: f64,
+		damages: DamageParts,
 		sector: Option<Sector>,
 	},
 }

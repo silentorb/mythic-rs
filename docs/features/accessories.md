@@ -34,8 +34,8 @@ All numbers are `f64`. Tick effects apply `rate × dt` directly, with **no accum
 | `resource_rate` | `resource`, `per_second` (negative = drain) | `tick` |
 | `modify_resource` | `resource`, `amount` | `addition`, `removal`, `primary`, `secondary` |
 | `add_accessory` | `accessory`, `duration` (seconds, > 0; omit for permanent) | `addition`, `removal`, `primary`, `secondary` |
-| `melee` | `damage` (> 0), `range` (m, > 0), optional `arc` (degrees, (0, 360]: a horizontal slash) | `primary`, `secondary` |
-| `missile` | `damage` (> 0), `speed` (m/s, > 0), `range` (m, > 0) | `primary`, `secondary` |
+| `melee` | `damages` (1–4 typed parts `{type, amount > 0}`, [damage types](damage-types.md)), `range` (m, > 0), optional `arc` (degrees, (0, 360]: a horizontal slash) | `primary`, `secondary` |
+| `missile` | `damages` (as for `melee`), `speed` (m/s, > 0), `range` (m, > 0) | `primary`, `secondary` |
 
 `cost` (`[{resource, amount ≥ 0}]`) and `cooldown` (seconds ≥ 0) are only allowed on `primary`/`secondary` effects. Self kinds always apply to the holder. The attack kinds `melee` and `missile` act on the world: the accessory runtime only checks, pays and starts the cooldown, and the sim dispatches them ([combat](combat.md#attacks)). `EffectKind::attack_range()` gives their reach (AI weapon choice).
 
@@ -56,7 +56,10 @@ All numbers are `f64`. Tick effects apply `rate × dt` directly, with **no accum
       "effects": [ { "trigger": "passive", "kind": "modifier", "stat": "walk_speed", "op": "percent", "amount": 50 } ] },
     { "id": "dash", "tags": ["ability"],
       "effects": [ { "trigger": "primary", "kind": "add_accessory", "accessory": "haste", "duration": 3.0,
-                     "cost": [ { "resource": "stamina", "amount": 30 } ], "cooldown": 5.0 } ] }
+                     "cost": [ { "resource": "stamina", "amount": 30 } ], "cooldown": 5.0 } ] },
+    { "id": "sword", "tags": ["weapon"],
+      "effects": [ { "trigger": "primary", "kind": "melee", "damages": [ { "type": "physical", "amount": 25 } ],
+                     "range": 2.0, "arc": 120, "cooldown": 0.5 } ] }
 ] }
 ```
 
@@ -68,7 +71,8 @@ The load fails, naming the accessory and effect index, on:
 - a duplicate id or an unknown `on_duplicate`
 - an unknown trigger or kind
 - a missing parameter, or a parameter the kind doesn't take
-- an unknown stat, resource or accessory
+- an unknown stat, resource, accessory or damage type
+- attack `damages` that are empty, have more than 4 parts, repeat a type, or have a non-positive amount
 - a `modifier` on a resource, or a `resource_rate`/`modify_resource`/cost on an attribute
 - a kind/trigger mismatch
 - cost or cooldown on a non-activated trigger
@@ -154,5 +158,5 @@ Unit tests:
   - slots fill in order with slot 1 equipped; selecting slots changes what primary uses, empty slots change nothing
   - AI equips its first activatable accessory and can switch; `equip` rejects non-activatable and unknown accessories
   - removing the equipped accessory clears it and its slot
-- `definitions`: melee/missile parameter validation; slot validation
+- `definitions`: melee/missile parameter validation, including typed `damages`; slot validation
 - `sim`: a primary use (dash selected) hastes the body on the same step and expires after 3 s; use without a body reports `NO_BODY`.

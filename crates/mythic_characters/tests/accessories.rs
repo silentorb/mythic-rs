@@ -49,6 +49,10 @@ fn custom(accessories: &str) -> Definitions {
 			bytes: include_bytes!("../../mythic_definitions/fixtures/marloth/stats.json"),
 		},
 		DataDocument {
+			name: "damage_types",
+			bytes: include_bytes!("../../mythic_definitions/fixtures/marloth/damage_types.json"),
+		},
+		DataDocument {
 			name: "accessories",
 			bytes: accessories.as_bytes(),
 		},

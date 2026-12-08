@@ -4,12 +4,14 @@
 //! See docs/features/stats-resources.md.
 
 use crate::accessories::{accessory_index, parse_accessories, AccessoryDefinition, ACCESSORIES_DOCUMENT};
+use crate::damage_types::{parse_damage_types, DamageTypeDefinition, DAMAGE_TYPES_DOCUMENT};
 use mythic_factions::{faction_id, parse_factions, FactionId, Factions, FACTIONS_DOCUMENT};
 use mythic_resourceful::{
 	build_registry, new_stat_block, stat_id, StatDefinitionInput, StatId, StatKind, StatKindInput,
 	StatRegistry,
 };
 pub mod accessories;
+pub mod damage_types;
 
 use mythic_ai::AiProfile;
 use mythic_data::{definition_error, find_document, DataDocument, DefinitionError};
@@ -35,8 +37,6 @@ pub struct CoreStats {
 	pub backward_speed: StatId,
 	/// Resource; reaching 0 kills (`mythic_combat`).
 	pub health: StatId,
-	/// Attribute; percent damage reduction (`mythic_combat`).
-	pub armor: StatId,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -60,6 +60,8 @@ pub struct CharacterDefinition {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Definitions {
 	pub stats: StatRegistry,
+	/// `DamageTypeId` indexes this.
+	pub damage_types: Vec<DamageTypeDefinition>,
 	pub accessories: Vec<AccessoryDefinition>,
 	pub characters: Vec<CharacterDefinition>,
 	pub factions: Factions,
@@ -200,7 +202,6 @@ fn core_stats(registry: &StatRegistry) -> Result<CoreStats, DefinitionError> {
 		strafe_speed: attribute("strafe_speed")?,
 		backward_speed: attribute("backward_speed")?,
 		health: resource("health")?,
-		armor: attribute("armor")?,
 	})
 }
 
@@ -303,18 +304,22 @@ fn parse_characters(
 /// Parse and validate a complete definition set. Unknown document names are rejected.
 pub fn load_definitions(documents: &[DataDocument]) -> Result<Definitions, DefinitionError> {
 	for doc in documents {
-		if ![STATS_DOCUMENT, ACCESSORIES_DOCUMENT, FACTIONS_DOCUMENT, CHARACTERS_DOCUMENT].contains(&doc.name) {
+		if ![STATS_DOCUMENT, DAMAGE_TYPES_DOCUMENT, ACCESSORIES_DOCUMENT, FACTIONS_DOCUMENT, CHARACTERS_DOCUMENT]
+			.contains(&doc.name)
+		{
 			return Err(error(doc.name, "unknown document"));
 		}
 	}
 	let stats = parse_stats(find_document(documents, STATS_DOCUMENT)?)?;
 	let core = core_stats(&stats)?;
-	let accessories = parse_accessories(find_document(documents, ACCESSORIES_DOCUMENT)?, &stats)?;
+	let damage_types = parse_damage_types(find_document(documents, DAMAGE_TYPES_DOCUMENT)?, &stats)?;
+	let accessories = parse_accessories(find_document(documents, ACCESSORIES_DOCUMENT)?, &stats, &damage_types)?;
 	let factions = parse_factions(find_document(documents, FACTIONS_DOCUMENT)?)?;
 	let characters =
 		parse_characters(find_document(documents, CHARACTERS_DOCUMENT)?, &stats, &accessories, &factions)?;
 	Ok(Definitions {
 		stats,
+		damage_types,
 		accessories,
 		characters,
 		factions,
@@ -330,11 +335,15 @@ pub fn shipped_definitions() -> Definitions {
 }
 
 #[cfg(any(test, feature = "fixtures"))]
-pub fn shipped_documents() -> [DataDocument<'static>; 4] {
+pub fn shipped_documents() -> [DataDocument<'static>; 5] {
 	[
 		DataDocument {
 			name: STATS_DOCUMENT,
 			bytes: include_bytes!("../fixtures/marloth/stats.json"),
+		},
+		DataDocument {
+			name: DAMAGE_TYPES_DOCUMENT,
+			bytes: include_bytes!("../fixtures/marloth/damage_types.json"),
 		},
 		DataDocument {
 			name: ACCESSORIES_DOCUMENT,
@@ -367,15 +376,34 @@ mod tests {
 		{"key": "health", "kind": "resource", "max": "hp_max"}
 	]}"#;
 
+	/// Damage types for `MIN_STATS`: physical (resisted by armor) and fire (unresisted).
+	const MIN_DAMAGE_TYPES: &str = r#"{"damage_types": [
+		{"id": "physical", "resisted_by": ["armor"]},
+		{"id": "fire"}
+	]}"#;
+
 	fn load(stats: &str, characters: &str) -> Result<Definitions, DefinitionError> {
 		load_with_accessories(stats, r#"{"accessories": []}"#, characters)
 	}
 
 	fn load_with_accessories(stats: &str, accessories: &str, characters: &str) -> Result<Definitions, DefinitionError> {
+		load_all(stats, MIN_DAMAGE_TYPES, accessories, characters)
+	}
+
+	fn load_all(
+		stats: &str,
+		damage_types: &str,
+		accessories: &str,
+		characters: &str,
+	) -> Result<Definitions, DefinitionError> {
 		load_definitions(&[
 			DataDocument {
 				name: STATS_DOCUMENT,
 				bytes: stats.as_bytes(),
+			},
+			DataDocument {
+				name: DAMAGE_TYPES_DOCUMENT,
+				bytes: damage_types.as_bytes(),
 			},
 			DataDocument {
 				name: ACCESSORIES_DOCUMENT,
@@ -492,20 +520,30 @@ mod tests {
 			.contains("unknown accessory 'nope'"));
 		assert!(one(r#"{"trigger": "primary", "kind": "add_accessory", "accessory": "a", "duration": 0}"#)
 			.contains("'duration' must be positive"));
-		assert!(one(r#"{"trigger": "primary", "kind": "melee", "damage": 0, "range": 2}"#)
-			.contains("'damage' must be positive"));
-		assert!(one(r#"{"trigger": "primary", "kind": "melee", "damage": 5}"#).contains("missing 'range'"));
-		assert!(one(r#"{"trigger": "primary", "kind": "melee", "damage": 5, "range": 2, "speed": 3}"#)
+		assert!(one(r#"{"trigger": "primary", "kind": "melee", "damages": [{"type": "physical", "amount": 0}], "range": 2}"#)
+			.contains("'damages.amount' must be positive"));
+		assert!(one(r#"{"trigger": "primary", "kind": "melee", "damages": [{"type": "physical", "amount": 5}]}"#).contains("missing 'range'"));
+		assert!(one(r#"{"trigger": "primary", "kind": "melee", "range": 2}"#).contains("missing 'damages'"));
+		assert!(one(r#"{"trigger": "primary", "kind": "melee", "damage": 5, "range": 2}"#).contains("unknown field `damage`"));
+		assert!(one(r#"{"trigger": "primary", "kind": "melee", "damages": [], "range": 2}"#)
+			.contains("'damages' must have 1 to 4 parts"));
+		assert!(one(r#"{"trigger": "primary", "kind": "melee", "damages": [{"type": "cold", "amount": 1}], "range": 2}"#)
+			.contains("unknown damage type 'cold'"));
+		assert!(one(r#"{"trigger": "primary", "kind": "melee", "damages": [{"type": "fire", "amount": 1}, {"type": "fire", "amount": 2}], "range": 2}"#)
+			.contains("damage type 'fire' appears more than once"));
+		assert!(one(r#"{"trigger": "primary", "kind": "modify_resource", "resource": "hp", "amount": 1, "damages": [{"type": "fire", "amount": 2}]}"#)
+			.contains("does not take 'damages'"));
+		assert!(one(r#"{"trigger": "primary", "kind": "melee", "damages": [{"type": "physical", "amount": 5}], "range": 2, "speed": 3}"#)
 			.contains("does not take 'speed'"));
-		assert!(one(r#"{"trigger": "primary", "kind": "melee", "damage": 5, "range": 2, "arc": 0}"#).contains("'arc'"));
-		assert!(one(r#"{"trigger": "primary", "kind": "melee", "damage": 5, "range": 2, "arc": 361}"#).contains("'arc'"));
-		assert!(one(r#"{"trigger": "primary", "kind": "missile", "damage": 5, "range": 2, "speed": 3, "arc": 90}"#)
+		assert!(one(r#"{"trigger": "primary", "kind": "melee", "damages": [{"type": "physical", "amount": 5}], "range": 2, "arc": 0}"#).contains("'arc'"));
+		assert!(one(r#"{"trigger": "primary", "kind": "melee", "damages": [{"type": "physical", "amount": 5}], "range": 2, "arc": 361}"#).contains("'arc'"));
+		assert!(one(r#"{"trigger": "primary", "kind": "missile", "damages": [{"type": "physical", "amount": 5}], "range": 2, "speed": 3, "arc": 90}"#)
 			.contains("does not take 'arc'"));
-		assert!(one(r#"{"trigger": "passive", "kind": "melee", "damage": 5, "range": 2}"#)
+		assert!(one(r#"{"trigger": "passive", "kind": "melee", "damages": [{"type": "physical", "amount": 5}], "range": 2}"#)
 			.contains("cannot use trigger 'passive'"));
-		assert!(one(r#"{"trigger": "secondary", "kind": "missile", "damage": 5, "range": 2, "speed": -1}"#)
+		assert!(one(r#"{"trigger": "secondary", "kind": "missile", "damages": [{"type": "physical", "amount": 5}], "range": 2, "speed": -1}"#)
 			.contains("'speed' must be positive"));
-		assert!(one(r#"{"trigger": "primary", "kind": "missile", "damage": 5, "speed": 3}"#).contains("missing 'range'"));
+		assert!(one(r#"{"trigger": "primary", "kind": "missile", "damages": [{"type": "physical", "amount": 5}], "speed": 3}"#).contains("missing 'range'"));
 		assert!(acc(r#"{"accessories": [
 			{"id": "a", "effects": [{"trigger": "addition", "kind": "add_accessory", "accessory": "b"}]},
 			{"id": "b", "effects": [{"trigger": "addition", "kind": "add_accessory", "accessory": "a"}]}
@@ -527,9 +565,47 @@ mod tests {
 	}
 
 	#[test]
+	fn typed_damage_parts_load_in_order() {
+		let defs = load_with_accessories(
+			MIN_STATS,
+			r#"{"accessories": [{"id": "g", "effects": [{"trigger": "primary", "kind": "missile",
+				"damages": [{"type": "fire", "amount": 30}, {"type": "physical", "amount": 20}], "speed": 30, "range": 10}]}]}"#,
+			r#"{"characters": []}"#,
+		)
+		.unwrap();
+		let physical = damage_types::damage_type_id(&defs.damage_types, "physical").unwrap();
+		let fire = damage_types::damage_type_id(&defs.damage_types, "fire").unwrap();
+		assert_eq!(defs.damage_types[physical.index()].resisted_by, vec![stat_id(&defs.stats, "armor").unwrap()]);
+		assert!(defs.damage_types[fire.index()].resisted_by.is_empty());
+		let accessories::EffectKind::Missile { damages, .. } = defs.accessories[0].effects[0].kind else {
+			panic!("expected a missile");
+		};
+		let parts: Vec<(Option<damage_types::DamageTypeId>, f64)> =
+			damages.iter().map(|p| (p.damage_type, p.amount)).collect();
+		assert_eq!(parts, vec![(Some(fire), 30.0), (Some(physical), 20.0)]);
+		assert_eq!(damages.total(), 50.0);
+	}
+
+	#[test]
+	fn invalid_damage_types_fail_with_context() {
+		let types = |body: &str| err_message(load_all(MIN_STATS, body, r#"{"accessories": []}"#, r#"{"characters": []}"#));
+		assert!(types(r#"{"damage_types": []}"#).contains("at least one damage type"));
+		assert!(types(r#"{"damage_types": [{"id": "a"}, {"id": "a"}]}"#).contains("duplicate damage type 'a'"));
+		assert!(types(r#"{"damage_types": [{"id": "a", "resisted_by": ["nope"]}]}"#).contains("unknown stat 'nope'"));
+		assert!(types(r#"{"damage_types": [{"id": "a", "resisted_by": ["hp"]}]}"#).contains("'hp' is not an attribute"));
+		assert!(types(r#"{"damage_types": [{"id": "a", "resisted_by": ["armor", "armor"]}]}"#)
+			.contains("lists 'armor' more than once"));
+		assert!(types(r#"{"damage_types": [{"id": "a", "resists": []}]}"#).starts_with("damage_types:"));
+		// Stats no longer require an "armor": a game names its own resistances.
+		let no_armor = MIN_STATS.replace(r#"{"key": "armor", "kind": "attribute"},"#, "");
+		assert!(load_all(&no_armor, r#"{"damage_types": [{"id": "a"}]}"#, r#"{"accessories": []}"#, r#"{"characters": []}"#)
+			.is_ok());
+	}
+
+	#[test]
 	fn slots_are_validated() {
 		let accessories = r#"{"accessories": [
-			{"id": "w", "effects": [{"trigger": "primary", "kind": "melee", "damage": 1, "range": 1}]},
+			{"id": "w", "effects": [{"trigger": "primary", "kind": "melee", "damages": [{"type": "physical", "amount": 1}], "range": 1}]},
 			{"id": "t", "effects": [{"trigger": "passive", "kind": "modifier", "stat": "armor", "op": "add", "amount": 1}]}
 		]}"#;
 		let slots = |list: &str| {
@@ -575,7 +651,7 @@ mod tests {
 		}];
 		assert_eq!(
 			load_definitions(&only_stats).unwrap_err(),
-			error(ACCESSORIES_DOCUMENT, "document missing")
+			error(DAMAGE_TYPES_DOCUMENT, "document missing")
 		);
 		let unknown = [DataDocument {
 			name: "items",

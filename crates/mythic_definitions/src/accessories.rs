@@ -4,6 +4,7 @@
 //! kinds are a closed set applied by pure functions in `mythic_accessories`.
 //! See docs/features/accessories.md.
 
+use crate::damage_types::{damage_type_id, DamagePart, DamageParts, DamageTypeDefinition, MAX_DAMAGE_PARTS};
 use mythic_data::DefinitionError;
 use mythic_resourceful::{stat_id, Cost, ModifierOp, StatId, StatKind, StatRegistry};
 use serde::Deserialize;
@@ -43,9 +44,11 @@ pub enum EffectKind {
 	/// of the holder's head (Unreal `meleeAttack`); or, with an `arc` (radians, horizontal,
 	/// centred on the aim's heading), a slash striking every body within `range` of the
 	/// head whose capsule reaches into that sector. Hits resolve through physics services.
-	Melee { damage: f64, range: f32, arc: Option<f32> },
-	/// Launch a missile along the aim at `speed` m/s that flies at most `range` m.
-	Missile { damage: f64, speed: f32, range: f32 },
+	/// `damages`: the typed parts each struck body takes.
+	Melee { damages: DamageParts, range: f32, arc: Option<f32> },
+	/// Launch a missile along the aim at `speed` m/s that flies at most `range` m, dealing
+	/// `damages` to the body it hits.
+	Missile { damages: DamageParts, speed: f32, range: f32 },
 }
 
 impl EffectKind {
@@ -130,7 +133,7 @@ struct RawEffect {
 	per_second: Option<f64>,
 	accessory: Option<String>,
 	duration: Option<f64>,
-	damage: Option<f64>,
+	damages: Option<Vec<RawDamagePart>>,
 	range: Option<f32>,
 	speed: Option<f32>,
 	/// Melee slash arc, degrees.
@@ -138,6 +141,14 @@ struct RawEffect {
 	#[serde(default)]
 	cost: Vec<RawCost>,
 	cooldown: Option<f64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawDamagePart {
+	#[serde(rename = "type")]
+	damage_type: String,
+	amount: f64,
 }
 
 #[derive(Deserialize)]
@@ -235,7 +246,7 @@ fn check_fields(at: &Where, raw: &RawEffect, allowed: &[&str]) -> Result<(), Def
 		("per_second", raw.per_second.is_some()),
 		("accessory", raw.accessory.is_some()),
 		("duration", raw.duration.is_some()),
-		("damage", raw.damage.is_some()),
+		("damages", raw.damages.is_some()),
 		("range", raw.range.is_some()),
 		("speed", raw.speed.is_some()),
 		("arc", raw.arc.is_some()),
@@ -248,10 +259,39 @@ fn check_fields(at: &Where, raw: &RawEffect, allowed: &[&str]) -> Result<(), Def
 	Ok(())
 }
 
+/// An attack's `damages`: 1..=`MAX_DAMAGE_PARTS` parts of known, distinct types with
+/// positive amounts.
+fn parse_damages(
+	at: &Where,
+	raw: &Option<Vec<RawDamagePart>>,
+	types: &[DamageTypeDefinition],
+) -> Result<DamageParts, DefinitionError> {
+	let Some(raw) = raw else {
+		return Err(at.err("missing 'damages'"));
+	};
+	if raw.is_empty() || raw.len() > MAX_DAMAGE_PARTS {
+		return Err(at.err(format!("'damages' must have 1 to {MAX_DAMAGE_PARTS} parts")));
+	}
+	let mut parts: Vec<DamagePart> = Vec::with_capacity(raw.len());
+	for part in raw {
+		let damage_type = damage_type_id(types, &part.damage_type)
+			.ok_or_else(|| at.err(format!("unknown damage type '{}'", part.damage_type)))?;
+		if parts.iter().any(|p| p.damage_type == Some(damage_type)) {
+			return Err(at.err(format!("damage type '{}' appears more than once", part.damage_type)));
+		}
+		parts.push(DamagePart {
+			damage_type: Some(damage_type),
+			amount: positive(at, "damages.amount", part.amount)?,
+		});
+	}
+	Ok(DamageParts::from_slice(&parts).expect("part count checked"))
+}
+
 fn parse_effect(
 	at: &Where,
 	raw: &RawEffect,
 	registry: &StatRegistry,
+	types: &[DamageTypeDefinition],
 	ids: &[String],
 ) -> Result<EffectDefinition, DefinitionError> {
 	let trigger = parse_trigger(&raw.trigger).ok_or_else(|| at.err(format!("unknown trigger '{}'", raw.trigger)))?;
@@ -315,7 +355,7 @@ fn parse_effect(
 			)
 		}
 		"melee" => {
-			check_fields(at, raw, &["damage", "range", "arc"])?;
+			check_fields(at, raw, &["damages", "range", "arc"])?;
 			let arc = match raw.arc {
 				Some(degrees) if !(degrees.is_finite() && degrees > 0.0 && degrees <= 360.0) => {
 					return Err(at.err("'arc' must be in (0, 360] degrees"));
@@ -324,7 +364,7 @@ fn parse_effect(
 			};
 			(
 				EffectKind::Melee {
-					damage: positive(at, "damage", required(at, "damage", &raw.damage)?)?,
+					damages: parse_damages(at, &raw.damages, types)?,
 					range: positive_f32(at, "range", &raw.range)?,
 					arc,
 				},
@@ -332,10 +372,10 @@ fn parse_effect(
 			)
 		}
 		"missile" => {
-			check_fields(at, raw, &["damage", "range", "speed"])?;
+			check_fields(at, raw, &["damages", "range", "speed"])?;
 			(
 				EffectKind::Missile {
-					damage: positive(at, "damage", required(at, "damage", &raw.damage)?)?,
+					damages: parse_damages(at, &raw.damages, types)?,
 					speed: positive_f32(at, "speed", &raw.speed)?,
 					range: positive_f32(at, "range", &raw.range)?,
 				},
@@ -404,7 +444,11 @@ fn check_addition_cycles(accessories: &[AccessoryDefinition]) -> Result<(), Defi
 	Ok(())
 }
 
-pub fn parse_accessories(bytes: &[u8], registry: &StatRegistry) -> Result<Vec<AccessoryDefinition>, DefinitionError> {
+pub fn parse_accessories(
+	bytes: &[u8],
+	registry: &StatRegistry,
+	types: &[DamageTypeDefinition],
+) -> Result<Vec<AccessoryDefinition>, DefinitionError> {
 	let raw: RawDocument = serde_json::from_slice(bytes).map_err(|e| error(e.to_string()))?;
 	let ids: Vec<String> = raw.accessories.iter().map(|a| a.id.clone()).collect();
 	for (i, id) in ids.iter().enumerate() {
@@ -437,6 +481,7 @@ pub fn parse_accessories(bytes: &[u8], registry: &StatRegistry) -> Result<Vec<Ac
 					},
 					raw,
 					registry,
+					types,
 					&ids,
 				)
 			})

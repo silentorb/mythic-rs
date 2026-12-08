@@ -108,13 +108,17 @@ typedef struct MythicPhysicsResult {
 } MythicPhysicsResult;
 
 /* Step events (read with mythic_sim_events after each step). */
-#define MYTHIC_EVENT_DAMAGED 1u        /* character_id hurt by other_id (0 = none) for amount */
+#define MYTHIC_EVENT_DAMAGED 1u        /* character_id hurt by other_id (0 = none) for amount of damage type detail
+                                          (one event per typed part of a blow; MYTHIC_DAMAGE_UNTYPED = untyped) */
 #define MYTHIC_EVENT_DIED 2u           /* character_id died; body_id is now a corpse; other_id = killer */
 #define MYTHIC_EVENT_BODY_SPAWNED 3u   /* sim created body_id for character_id at pose: spawn its node */
 #define MYTHIC_EVENT_BODY_REMOVED 4u   /* sim removed body_id: free its node */
 #define MYTHIC_EVENT_ACTIVATED 5u      /* character_id used accessory other_id; detail = MYTHIC_ACTIVATION_* */
 #define MYTHIC_EVENT_MISSILE_IMPACT 6u /* a missile hit at pose.x/y/z */
 #define MYTHIC_EVENT_WOUNDED 7u        /* an attack hurt character_id at pose.x/y/z; the blow travelled along pose.yaw/pitch */
+
+/* DAMAGED detail for untyped damage (debug, environment); otherwise a damage type index. */
+#define MYTHIC_DAMAGE_UNTYPED 0xFFFFFFFFu
 
 #define MYTHIC_ACTIVATION_OTHER 0u
 #define MYTHIC_ACTIVATION_MELEE 1u
@@ -201,7 +205,9 @@ MythicStatus mythic_sim_player_view(const MythicSim *sim, uint32_t player_id, My
 MythicStatus mythic_sim_body_view(const MythicSim *sim, uint32_t body_id, MythicBodyView *out_view);
 /* Accessory definition id ("sword") for a view's definition index; NULL if out of range. */
 const char *mythic_sim_accessory_definition_id(const MythicSim *sim, int32_t index);
-/* Sourceless damage, applied at the start of the next step (debug/automation). */
+/* Damage type id ("fire") for a DAMAGED event's detail; NULL for MYTHIC_DAMAGE_UNTYPED or out of range. */
+const char *mythic_sim_damage_type_id(const MythicSim *sim, uint32_t index);
+/* Sourceless, untyped damage (no resistance applies), applied at the start of the next step (debug/automation). */
 MythicStatus mythic_sim_debug_damage(MythicSim *sim, uint32_t character_id, float amount);
 /* Where a player's character respawns after dying. */
 MythicStatus mythic_sim_set_player_spawn(MythicSim *sim, uint32_t player_id, const MythicPose *pose);
@@ -218,7 +224,8 @@ MythicStatus mythic_sim_snapshot(
 
 /* Creates a player and its own player controller (no body yet). */
 MythicStatus mythic_sim_create_player(MythicSim *sim, uint32_t *out_player_id, uint32_t *out_controller_id);
-/* Game data documents (JSON), named "stats" / "accessories" / "factions" / "characters" (the game supplies the bytes). */
+/* Game data documents (JSON), named "stats" / "damage_types" / "accessories" / "factions" / "characters"
+ * (all required; the game supplies the bytes). */
 typedef struct MythicDataDocument {
 	const char *name;
 	const uint8_t *bytes;
