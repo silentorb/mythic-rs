@@ -209,36 +209,25 @@ fn died(events: &[SimEvent], character: CharacterId) -> bool {
 /// The fixture with a `melee` skill (Kotlin's rule: 70% + 30% per level) on every melee and
 /// missile attack, and the player at melee 2 (×1.3).
 fn skilled_arena() -> Arena {
+	patched_arena(|name, text| match name {
+		"stats" => text.replacen("\"stats\": [", r#""stats": [ { "key": "melee", "kind": "attribute" },"#, 1),
+		"skills" => r#"{"skills": [{"id": "melee"}],
+			"scaling": {"base_percent": 70, "percent_per_level": 30, "combine": "mean_plus_lowest"}}"#
+			.to_string(),
+		"accessories" => text
+			.replace(r#""kind": "melee","#, r#""kind": "melee", "skills": ["melee"],"#)
+			.replace(r#""kind": "missile","#, r#""kind": "missile", "skills": ["melee"],"#),
+		"characters" => text.replacen(r#""id": "player","#, r#""id": "player", "stats": { "melee": 2 },"#, 1),
+		_ => text,
+	})
+}
+
+/// An arena from the fixture documents, each passed through `patch(name, text)`.
+fn patched_arena(patch: impl Fn(&str, String) -> String) -> Arena {
 	let fixture = shipped_documents();
-	let text = |name: &str| {
-		let doc = fixture.iter().find(|d| d.name == name).unwrap();
-		std::str::from_utf8(doc.bytes).unwrap().to_string()
-	};
-	let stats = text("stats").replacen(
-		"\"stats\": [",
-		r#""stats": [ { "key": "melee", "kind": "attribute" },"#,
-		1,
-	);
-	let skills = r#"{"skills": [{"id": "melee"}],
-		"scaling": {"base_percent": 70, "percent_per_level": 30, "combine": "mean_plus_lowest"}}"#
-		.to_string();
-	let accessories = text("accessories")
-		.replace(r#""kind": "melee","#, r#""kind": "melee", "skills": ["melee"],"#)
-		.replace(r#""kind": "missile","#, r#""kind": "missile", "skills": ["melee"],"#);
-	let characters = text("characters").replacen(r#""id": "player","#, r#""id": "player", "stats": { "melee": 2 },"#, 1);
-	assert!(accessories.contains(r#""skills": ["melee"]"#) && characters.contains(r#""melee": 2"#));
 	let owned: Vec<(&str, String)> = fixture
 		.iter()
-		.map(|d| {
-			let body = match d.name {
-				"stats" => stats.clone(),
-				"skills" => skills.clone(),
-				"accessories" => accessories.clone(),
-				"characters" => characters.clone(),
-				_ => text(d.name),
-			};
-			(d.name, body)
-		})
+		.map(|d| (d.name, patch(d.name, std::str::from_utf8(d.bytes).unwrap().to_string())))
 		.collect();
 	let documents: Vec<mythic_data::DataDocument> = owned
 		.iter()
@@ -688,4 +677,189 @@ fn ai_ignores_the_dead() {
 		matches!(&c.kind, ControllerKind::Ai(i) if i.decision.goal == Goal::Attack { target: a.hero })
 	});
 	assert!(!attacking_hero);
+}
+
+// ---- Recipient effects (docs/features/accessories.md, "Recipients and conditions") ----
+
+/// Categories the recipient arena adds after the fixture's three.
+const MEND: ActionCategoryId = ActionCategoryId(3);
+const JINX: ActionCategoryId = ActionCategoryId(4);
+const AURA: ActionCategoryId = ActionCategoryId(5);
+
+/// The fixture plus three recipient accessories on the hero (each its own category) and an
+/// `ally` definition (the hero's faction, no AI):
+/// - `mend`: raycast heal +20, range 5, allies only, 1 s cooldown
+/// - `jinx`: raycast `haste` for 2 s, range 5, enemies only
+/// - `aura`: area heal +10, range 3, self and allies
+fn recipient_arena() -> Arena {
+	patched_arena(|name, text| match name {
+		"action_categories" => text.replacen(
+			r#"{ "id": "mobility""#,
+			r#"{ "id": "mend" }, { "id": "jinx" }, { "id": "aura" }, { "id": "mobility""#,
+			1,
+		)
+		// Keep mobility at index 2: the added ids go last.
+		.replace(
+			r#"{ "id": "mend" }, { "id": "jinx" }, { "id": "aura" }, { "id": "mobility", "description": "Movement abilities (Shift / B)." }"#,
+			r#"{ "id": "mobility", "description": "Movement abilities (Shift / B)." }, { "id": "mend" }, { "id": "jinx" }, { "id": "aura" }"#,
+		),
+		"accessories" => text.replacen(
+			r#""accessories": ["#,
+			r#""accessories": [
+				{ "id": "mend", "category": "mend", "effects": [ { "trigger": "primary", "kind": "modify_resource",
+					"resource": "health", "amount": 20, "recipient": "raycast", "range": 5, "cooldown": 1,
+					"conditions": [ { "kind": "relationship", "is": ["ally"] } ] } ] },
+				{ "id": "jinx", "category": "jinx", "effects": [ { "trigger": "primary", "kind": "add_accessory",
+					"accessory": "haste", "duration": 2, "recipient": "raycast", "range": 5,
+					"conditions": [ { "kind": "relationship", "is": ["enemy"] } ] } ] },
+				{ "id": "aura", "category": "aura", "effects": [ { "trigger": "primary", "kind": "modify_resource",
+					"resource": "health", "amount": 10, "recipient": "area", "range": 3,
+					"conditions": [ { "kind": "relationship", "is": ["self", "ally"] } ] } ] },"#,
+			1,
+		),
+		"characters" => text
+			.replacen(
+				r#""accessories": ["stamina_regen", "sword", "missile_wand", "dash"]"#,
+				r#""accessories": ["stamina_regen", "sword", "missile_wand", "dash", "mend", "jinx", "aura"]"#,
+				1,
+			)
+			.replacen(r#""characters": ["#, r#""characters": [ { "id": "ally", "faction": "player" },"#, 1),
+		_ => text,
+	})
+}
+
+impl Arena {
+	/// Untyped damage straight to `character` (to have something to heal).
+	fn wound(&mut self, character: CharacterId, amount: f64) {
+		let defs = self.sim.definitions.clone().unwrap();
+		let mut events = Vec::new();
+		mythic_combat::damage::apply_damage(&mut self.sim.world, &defs, character, &DamageParts::single(None, amount), None, &mut events)
+			.unwrap();
+	}
+
+	fn press(&mut self, category: ActionCategoryId) -> Vec<SimEvent> {
+		let mut input = self.input();
+		input.use_primary = CategoryMask::of(&[category]);
+		self.step(Some(input), false)
+	}
+
+	fn holds(&self, character: CharacterId, accessory: &str) -> Option<f64> {
+		let defs = self.sim.definitions.as_ref().unwrap();
+		let held = self.sim.world.character(character).unwrap().accessories.iter();
+		held.clone().find(|a| defs.accessories[a.definition].id == accessory).map(|a| a.remaining.unwrap_or(f64::INFINITY))
+	}
+}
+
+fn affected(events: &[SimEvent]) -> Vec<CharacterId> {
+	events
+		.iter()
+		.filter_map(|e| match e {
+			SimEvent::Affected { target, .. } => Some(*target),
+			_ => None,
+		})
+		.collect()
+}
+
+#[test]
+fn raycast_heal_reaches_an_ally_ahead_the_next_step() {
+	let mut a = recipient_arena();
+	let (ally, _) = a.spawn("ally", 0.0, 2.0, false);
+	a.wound(ally, 50.0);
+	a.wound(a.hero, 30.0);
+	let events = a.press(MEND);
+	assert!(affected(&events).is_empty(), "resolves next step");
+	assert_eq!(a.health(ally), 50.0);
+	let events = a.step(None, false);
+	assert_eq!(affected(&events), vec![ally]);
+	assert_eq!(a.health(ally), 70.0);
+	assert_eq!(a.health(a.hero), 70.0, "the caster is not healed");
+}
+
+#[test]
+fn raycast_conditions_range_and_walls_decide_who_receives() {
+	// An enemy ahead fails the ally condition: nothing, but the cooldown is spent.
+	let mut a = recipient_arena();
+	let (enemy, _) = a.spawn("wanderer", 0.0, 2.0, false);
+	a.wound(enemy, 50.0);
+	a.press(MEND);
+	let events = a.step(None, false);
+	assert!(affected(&events).is_empty());
+	assert_eq!(a.health(enemy), 50.0);
+	assert!(a.sim.player_view(a.player).unwrap().categories[MEND.index()].cooldown > 0.0);
+	// Out of range: nothing.
+	let mut a = recipient_arena();
+	let (far, _) = a.spawn("ally", 0.0, 8.0, false);
+	a.wound(far, 50.0);
+	a.press(MEND);
+	a.step(None, false);
+	assert_eq!(a.health(far), 50.0);
+	// A wall in between: nothing.
+	let mut a = recipient_arena();
+	a.wall = Some(1.0);
+	let (ally, _) = a.spawn("ally", 0.0, 2.0, false);
+	a.wound(ally, 50.0);
+	a.press(MEND);
+	a.step(None, false);
+	assert_eq!(a.health(ally), 50.0);
+}
+
+#[test]
+fn raycast_accessories_land_on_the_recipient_for_their_duration() {
+	let mut a = recipient_arena();
+	let (enemy, _) = a.spawn("wanderer", 0.0, 2.0, false);
+	a.press(JINX);
+	let events = a.step(None, false);
+	assert_eq!(affected(&events), vec![enemy]);
+	let remaining = a.holds(enemy, "haste").expect("jinx gives the enemy haste");
+	assert!((remaining - 2.0).abs() < 0.05, "{remaining}");
+	assert_eq!(a.holds(a.hero, "haste"), None);
+	// On an ally: nothing.
+	let mut a = recipient_arena();
+	let (ally, _) = a.spawn("ally", 0.0, 2.0, false);
+	a.press(JINX);
+	a.step(None, false);
+	assert_eq!(a.holds(ally, "haste"), None);
+}
+
+#[test]
+fn area_effects_reach_everyone_in_range_who_meets_the_conditions_at_once() {
+	let mut a = recipient_arena();
+	let (near_ally, _) = a.spawn("ally", 1.0, 0.0, false);
+	let (far_ally, _) = a.spawn("ally", 0.0, 10.0, false);
+	let (enemy, _) = a.spawn("wanderer", -1.0, 0.0, false);
+	for c in [a.hero, near_ally, far_ally, enemy] {
+		a.wound(c, 50.0);
+	}
+	let events = a.press(AURA);
+	let mut hit = affected(&events);
+	hit.sort();
+	let mut expected = vec![a.hero, near_ally];
+	expected.sort();
+	assert_eq!(hit, expected);
+	assert_eq!((a.health(a.hero), a.health(near_ally)), (60.0, 60.0));
+	assert_eq!((a.health(far_ally), a.health(enemy)), (50.0, 50.0));
+}
+
+#[test]
+fn a_chosen_target_in_range_receives_a_raycast_effect_directly() {
+	let mut a = recipient_arena();
+	let (ally, _) = a.spawn("ally", 3.0, 0.0, false);
+	let (far, _) = a.spawn("ally", 9.0, 0.0, false);
+	a.wound(ally, 50.0);
+	a.wound(far, 50.0);
+	let defs = a.sim.definitions.clone().unwrap();
+	let mend = mythic_definitions::accessories::accessory_index(&defs.accessories, "mend").unwrap();
+	let used = mythic_combat::effects::UsedEffect {
+		source: a.hero,
+		accessory: mend,
+		effect: 0,
+		kind: defs.accessories[mend].effects[0].kind,
+	};
+	let mut events = Vec::new();
+	// Beside the hero (not along its aim), within range: applied at once.
+	assert_eq!(mythic_combat::effects::apply_to_target(&mut a.sim.world, &defs, used, ally, 5.0, &mut events), Ok(true));
+	assert_eq!(a.health(ally), 70.0);
+	assert_eq!(mythic_combat::effects::apply_to_target(&mut a.sim.world, &defs, used, far, 5.0, &mut events), Ok(false));
+	assert_eq!(a.health(far), 50.0);
+	assert_eq!(affected(&events), vec![ally]);
 }

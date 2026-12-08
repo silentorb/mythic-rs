@@ -147,6 +147,8 @@ pub fn resolve(
 	events: &mut Vec<SimEvent>,
 ) -> (u32, Vec<(CharacterId, SimError)>) {
 	let mut errors = Vec::new();
+	// Recipient-effect failures (kept apart: `hurt` borrows `errors`).
+	let mut effect_errors = Vec::new();
 	// Damage `target`; a blow that deals damage also wounds at `point` along `direction`.
 	let mut hurt = |world: &mut World, blow: Blow, events: &mut Vec<SimEvent>| {
 		match apply_damage(world, definitions, blow.target, &blow.damages, Some(blow.source), events) {
@@ -178,6 +180,14 @@ pub fn resolve(
 						};
 						hurt(world, blow, events);
 					}
+				}
+			}
+			Purpose::Raycast(used) => {
+				let Some(hit) = hits.next() else { continue };
+				let Hit::Body(body) = hit.hit else { continue };
+				let Some(target) = struck(world, body) else { continue };
+				if let Err(e) = crate::effects::apply_to(world, definitions, used, target, events) {
+					effect_errors.push((target, e));
 				}
 			}
 			Purpose::Melee { attacker, damages, sector } => {
@@ -212,5 +222,6 @@ pub fn resolve(
 		}
 	}
 	let unknown = results.iter().filter(|r| !pending.iter().any(|(q, _)| *q == r.query)).count() as u32;
+	errors.extend(effect_errors);
 	(unknown, errors)
 }

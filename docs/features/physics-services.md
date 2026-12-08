@@ -16,7 +16,7 @@ So every hit lands one physics step after its query (about 17 ms at 60 Hz). A qu
 
 | Shape | Fields | Results |
 |------|--------|---------|
-| `QueryShape::Ray` | `from` → `to`, `PhysicsQuery.exclude` | At most one: the first hit on world or a living body |
+| `QueryShape::Ray` | `from` → `to`, `PhysicsQuery.exclude` | At most one: the first hit on world or a living body (missile segments and raycast recipient effects) |
 | `QueryShape::Sphere` | `center`, `radius`, `PhysicsQuery.exclude` | One per living body overlapping (world is ignored) |
 
 `PhysicsResult { query, hit: Hit::World | Hit::Body(body), point }`: the contact point for rays, the body position for spheres. Hosts must not report hits on corpses (they are not living bodies); the sim also ignores them.

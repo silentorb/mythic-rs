@@ -117,6 +117,7 @@ typedef struct MythicPhysicsResult {
 #define MYTHIC_EVENT_ACTIVATED 5u      /* character_id used accessory other_id; detail = MYTHIC_ACTIVATION_* */
 #define MYTHIC_EVENT_MISSILE_IMPACT 6u /* a missile hit at pose.x/y/z */
 #define MYTHIC_EVENT_WOUNDED 7u        /* an attack hurt character_id at pose.x/y/z; the blow travelled along pose.yaw/pitch */
+#define MYTHIC_EVENT_AFFECTED 8u       /* a raycast/area effect of other_id's accessory (definition index in detail) applied to character_id */
 
 /* DAMAGED detail for untyped damage (debug, environment); otherwise a damage type index. */
 #define MYTHIC_DAMAGE_UNTYPED 0xFFFFFFFFu

@@ -75,6 +75,67 @@ pub struct EffectDefinition {
 	/// kind's damage, resource amount or duration ([`crate::skills::SkillScaling`]).
 	/// Empty: unscaled.
 	pub skills: Vec<StatId>,
+	/// Who receives the effect (`modify_resource` / `add_accessory`; others: `Holder`).
+	pub recipient: Recipient,
+	/// Every recipient must meet all of these, or it is skipped.
+	pub conditions: Vec<EffectCondition>,
+}
+
+/// Who receives an effect (Unreal `EffectRecipient`; see docs/features/accessories.md,
+/// "Recipients and conditions").
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Recipient {
+	/// The holder (Unreal `self` / `none`).
+	#[default]
+	Holder,
+	/// The first character along the user's aim within `range` m; or the user's chosen
+	/// target (AI) when it is within `range` (Kotlin's raycast heal; Unreal `targetActor`).
+	Raycast { range: f32 },
+	/// Every character whose body is within `range` m of the user's body, the user included
+	/// (activated triggers only).
+	Area { range: f32 },
+}
+
+/// How a recipient relates to the effect's user (a set; see `RelationSet`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Relation {
+	/// The user itself.
+	Itself,
+	/// Same or allied faction (not the user).
+	Ally,
+	Neutral,
+	Enemy,
+}
+
+/// A set of `Relation`s.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RelationSet(pub u8);
+
+impl RelationSet {
+	fn bit(relation: Relation) -> u8 {
+		match relation {
+			Relation::Itself => 1,
+			Relation::Ally => 2,
+			Relation::Neutral => 4,
+			Relation::Enemy => 8,
+		}
+	}
+
+	pub fn of(relations: &[Relation]) -> Self {
+		RelationSet(relations.iter().fold(0, |bits, &r| bits | Self::bit(r)))
+	}
+
+	pub fn contains(self, relation: Relation) -> bool {
+		self.0 & Self::bit(relation) != 0
+	}
+}
+
+/// A per-effect condition on each recipient (Unreal `UEffectCondition`). More kinds (tags,
+/// movement…) are added as variants.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum EffectCondition {
+	/// The recipient's relation to the user is one of `is`.
+	Relationship { is: RelationSet },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -153,6 +214,17 @@ struct RawEffect {
 	cooldown: Option<f64>,
 	#[serde(default)]
 	skills: Vec<String>,
+	recipient: Option<String>,
+	#[serde(default)]
+	conditions: Vec<RawCondition>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawCondition {
+	kind: String,
+	#[serde(default)]
+	is: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -336,7 +408,7 @@ fn parse_effect(
 			)
 		}
 		"modify_resource" => {
-			check_fields(at, raw, &["resource", "amount"])?;
+			check_fields(at, raw, if targets_others(raw) { &["resource", "amount", "range"] } else { &["resource", "amount"] })?;
 			(
 				EffectKind::ModifyResource {
 					resource: stat_of_kind(at, registry, &required(at, "resource", &raw.resource)?, true)?,
@@ -346,7 +418,11 @@ fn parse_effect(
 			)
 		}
 		"add_accessory" => {
-			check_fields(at, raw, &["accessory", "duration"])?;
+			check_fields(
+				at,
+				raw,
+				if targets_others(raw) { &["accessory", "duration", "range"] } else { &["accessory", "duration"] },
+			)?;
 			let target = required(at, "accessory", &raw.accessory)?;
 			let accessory = ids
 				.iter()
@@ -415,13 +491,96 @@ fn parse_effect(
 		.collect::<Result<Vec<_>, DefinitionError>>()?;
 	let cooldown = non_negative(at, "cooldown", raw.cooldown.unwrap_or(0.0))?;
 	let effect_skills = parse_effect_skills(at, raw, &kind, registry, skills)?;
+	let recipient = parse_recipient(at, raw, &kind, trigger)?;
+	let conditions = parse_conditions(at, raw, &kind)?;
 	Ok(EffectDefinition {
 		trigger,
 		kind,
 		cost,
 		cooldown,
 		skills: effect_skills,
+		recipient,
+		conditions,
 	})
+}
+
+/// `recipient` names someone other than the holder (so the kind takes a `range`; an
+/// unknown recipient is reported by `parse_recipient`).
+fn targets_others(raw: &RawEffect) -> bool {
+	raw.recipient.as_deref().is_some_and(|r| r != "self")
+}
+
+/// Kinds that can go to a recipient other than the holder, and take conditions.
+fn takes_recipient(kind: &EffectKind) -> bool {
+	matches!(kind, EffectKind::ModifyResource { .. } | EffectKind::AddAccessory { .. })
+}
+
+fn parse_recipient(at: &Where, raw: &RawEffect, kind: &EffectKind, trigger: Trigger) -> Result<Recipient, DefinitionError> {
+	let Some(name) = raw.recipient.as_deref() else {
+		return Ok(Recipient::Holder);
+	};
+	if !takes_recipient(kind) {
+		return Err(at.err(format!("kind '{}' does not take a recipient", raw.kind)));
+	}
+	let range = || -> Result<f32, DefinitionError> {
+		match raw.range {
+			Some(r) if r.is_finite() && r > 0.0 => Ok(r),
+			_ => Err(at.err(format!("recipient '{name}' needs a positive 'range'"))),
+		}
+	};
+	match name {
+		"self" => Ok(Recipient::Holder),
+		"raycast" => {
+			if !trigger.is_activated() {
+				return Err(at.err("recipient 'raycast' only applies to primary/secondary triggers"));
+			}
+			Ok(Recipient::Raycast { range: range()? })
+		}
+		"area" => {
+			// Addition/removal run inside the accessory runtime, which has no world to search.
+			if !trigger.is_activated() {
+				return Err(at.err("recipient 'area' only applies to primary/secondary triggers"));
+			}
+			Ok(Recipient::Area { range: range()? })
+		}
+		other => Err(at.err(format!("unknown recipient '{other}' (expected self, raycast or area)"))),
+	}
+}
+
+fn parse_conditions(at: &Where, raw: &RawEffect, kind: &EffectKind) -> Result<Vec<EffectCondition>, DefinitionError> {
+	if raw.conditions.is_empty() {
+		return Ok(Vec::new());
+	}
+	if !takes_recipient(kind) {
+		return Err(at.err(format!("kind '{}' does not take conditions", raw.kind)));
+	}
+	raw.conditions
+		.iter()
+		.map(|condition| match condition.kind.as_str() {
+			"relationship" => {
+				if condition.is.is_empty() {
+					return Err(at.err("condition 'relationship' needs a non-empty 'is'"));
+				}
+				let relations = condition
+					.is
+					.iter()
+					.map(|r| match r.as_str() {
+						"self" => Ok(Relation::Itself),
+						"ally" => Ok(Relation::Ally),
+						"neutral" => Ok(Relation::Neutral),
+						"enemy" => Ok(Relation::Enemy),
+						other => Err(at.err(format!(
+							"unknown relation '{other}' (expected self, ally, neutral or enemy)"
+						))),
+					})
+					.collect::<Result<Vec<_>, _>>()?;
+				Ok(EffectCondition::Relationship {
+					is: RelationSet::of(&relations),
+				})
+			}
+			other => Err(at.err(format!("unknown condition kind '{other}' (expected relationship)"))),
+		})
+		.collect()
 }
 
 /// An effect's `skills`: declared skills, each once, on a kind with something to scale

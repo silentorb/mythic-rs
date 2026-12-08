@@ -439,6 +439,7 @@ pub const MYTHIC_EVENT_BODY_REMOVED: u32 = 4;
 pub const MYTHIC_EVENT_ACTIVATED: u32 = 5;
 pub const MYTHIC_EVENT_MISSILE_IMPACT: u32 = 6;
 pub const MYTHIC_EVENT_WOUNDED: u32 = 7;
+pub const MYTHIC_EVENT_AFFECTED: u32 = 8;
 
 /// `detail` of a DAMAGED event for untyped damage (debug, environment).
 pub const MYTHIC_DAMAGE_UNTYPED: u32 = u32::MAX;
@@ -498,6 +499,16 @@ impl From<&SimEvent> for MythicEvent {
                 out.other_id = source.map_or(0, |s| s.0);
                 out.detail = damage_type.map_or(MYTHIC_DAMAGE_UNTYPED, |t| u32::from(t.0));
                 out.amount = amount as f32;
+            }
+            SimEvent::Affected {
+                source,
+                target,
+                accessory,
+            } => {
+                out.kind = MYTHIC_EVENT_AFFECTED;
+                out.character_id = target.0;
+                out.other_id = source.0;
+                out.detail = accessory as u32;
             }
             SimEvent::Died {
                 character,
@@ -1251,6 +1262,17 @@ mod tests {
             amount: 1.0,
         });
         assert_eq!((untyped.other_id, untyped.detail), (0, MYTHIC_DAMAGE_UNTYPED));
+    }
+
+    #[test]
+    fn affected_event_names_recipient_source_and_accessory() {
+        let event = MythicEvent::from(&SimEvent::Affected {
+            source: CharacterId(2),
+            target: CharacterId(5),
+            accessory: 3,
+        });
+        assert_eq!(event.kind, MYTHIC_EVENT_AFFECTED);
+        assert_eq!((event.character_id, event.other_id, event.detail), (5, 2, 3));
     }
 
     #[test]

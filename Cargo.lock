@@ -58,6 +58,7 @@ name = "mythic_accessories"
 version = "0.1.0"
 dependencies = [
  "mythic_definitions",
+ "mythic_factions",
  "mythic_ids",
  "mythic_resourceful",
  "mythic_world",
@@ -91,6 +92,7 @@ dependencies = [
 name = "mythic_combat"
 version = "0.1.0"
 dependencies = [
+ "mythic_accessories",
  "mythic_characters",
  "mythic_data",
  "mythic_definitions",

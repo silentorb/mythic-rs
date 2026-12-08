@@ -5,7 +5,9 @@
 //! (`refresh`), so adding and removing never needs paired undo arithmetic.
 //! See docs/features/accessories.md.
 
-use mythic_definitions::accessories::{accessory_index, EffectDefinition, EffectKind, OnDuplicate, Trigger};
+use mythic_definitions::accessories::{
+	accessory_index, EffectCondition, EffectDefinition, EffectKind, OnDuplicate, Recipient, Relation, Trigger,
+};
 use mythic_definitions::action_categories::ActionCategoryId;
 use mythic_definitions::Definitions;
 use mythic_world::error::SimError;
@@ -171,6 +173,40 @@ pub fn scaled_effect_kind(
 	scaled(effect, &character.stats, definitions)
 }
 
+/// How `recipient` relates to `user` (factions; the user itself is `Itself`).
+pub fn relation(user: &Character, recipient: &Character, definitions: &Definitions) -> Relation {
+	if user.id == recipient.id {
+		return Relation::Itself;
+	}
+	match mythic_factions::relationship(&definitions.factions, user.faction, recipient.faction) {
+		mythic_factions::Relationship::Ally => Relation::Ally,
+		mythic_factions::Relationship::Neutral => Relation::Neutral,
+		mythic_factions::Relationship::Enemy => Relation::Enemy,
+	}
+}
+
+/// Does `recipient` meet every one of an effect's `conditions`, used by `user`?
+pub fn conditions_met(
+	user: &Character,
+	recipient: &Character,
+	definitions: &Definitions,
+	conditions: &[EffectCondition],
+) -> bool {
+	conditions.iter().all(|condition| match condition {
+		EffectCondition::Relationship { is } => is.contains(relation(user, recipient, definitions)),
+	})
+}
+
+/// Apply an already skill-scaled one-shot kind to `character` (any recipient).
+pub fn apply_effect_kind(
+	character: &mut Character,
+	definitions: &Definitions,
+	next_id: &mut u32,
+	kind: EffectKind,
+) -> Result<(), SimError> {
+	apply_instant(character, definitions, next_id, kind)
+}
+
 /// Apply a one-shot effect kind (addition, removal or activation; already skill-scaled) to
 /// its holder. A timed `add_accessory` scaled to no time adds nothing.
 fn apply_instant(
@@ -206,9 +242,14 @@ fn effects_with(
 	definitions.accessories[definition]
 		.effects
 		.iter()
-		.filter(|e| e.trigger == trigger)
+		.filter(|e| e.trigger == trigger && applies_to_holder(e, character, definitions))
 		.map(|e| scaled(e, &character.stats, definitions))
 		.collect()
+}
+
+/// A holder-recipient effect whose conditions the holder meets (as its own user).
+fn applies_to_holder(effect: &EffectDefinition, holder: &Character, definitions: &Definitions) -> bool {
+	effect.recipient == Recipient::Holder && conditions_met(holder, holder, definitions, &effect.conditions)
 }
 
 /// Add accessory definition `definition` (index) to `character`.
@@ -369,8 +410,11 @@ pub fn use_accessory(
 	}
 	mythic_resourceful::pay(&mut character.stats, &definitions.stats, &effect.cost)?;
 	character.accessories[index].cooldowns[effect_index] = effect.cooldown;
-	let kind = scaled(&effect, &character.stats, definitions)?;
-	apply_instant(character, definitions, next_id, kind)?;
+	// Raycast and area effects reach other characters: the sim dispatches them.
+	if applies_to_holder(&effect, character, definitions) {
+		let kind = scaled(&effect, &character.stats, definitions)?;
+		apply_instant(character, definitions, next_id, kind)?;
+	}
 	Ok(UseOutcome::Used {
 		accessory: accessory_id,
 		effect: effect_index,

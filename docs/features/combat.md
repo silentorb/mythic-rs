@@ -49,6 +49,7 @@ Missiles are points: there is no radius. The presentation sphere is cosmetic.
 At the start of each step, `attacks::resolve` matches the stored results to last step's pending purposes:
 
 - **Missile segment**: the first result removes the missile, pushes `MissileImpact { point }`, and damages the hit body's character if it is a living body. A world hit does no damage. No result: the missile flies on.
+- **Raycast effect** (`Purpose::Raycast`): the first result, if it is a living body, receives the used recipient effect when it meets the effect's conditions, and pushes `Affected` ([recipients](accessories.md#recipients-and-conditions)). It does no damage. A world hit, or no result, does nothing.
 - **Melee**: every distinct living body hit is damaged once; with a sector, only bodies whose capsule circle (`BODY_RADIUS` 0.35 m around the body's current XY) reaches into the wedge (`Sector::reaches`).
 - **Wounds**: an attack hit that deals damage (`DamageOutcome::Dealt`) also pushes `Wounded { target, point, direction }` after its `Damaged` (and any `Died`), for the blood effect. Missile: the impact point, along the missile's velocity. Melee: the torso surface facing the attacker (`TORSO_HEIGHT` up, `BODY_RADIUS` toward the attacker), travelling horizontally from the attacker's body to the target (the target's back-to-front facing if the attacker has no body). Damage that is not an attack hit (`queue_damage` / debug, and future minor sources) emits only `Damaged`: wounds are opt-in per damage path, not implied by `apply_damage`.
 - Results naming no pending query are counted in `StepSummary.unknown_results` (a host desync, skipped; hosts should report it).
@@ -101,7 +102,7 @@ While dead or a corpse:
 
 ## Views and events (host)
 
-- `Sim::events()`: `SimEvent`s from the last step.
+- `Sim::events()`: `SimEvent`s from the last step, including `Affected { source, target, accessory }` when a recipient effect lands.
 - `Sim::missiles()`.
 - `Sim::queries()`.
 - `Sim::player_view(player) -> Option<PlayerView>`: `{ character, health, health_max, stamina, stamina_max, alive, respawn_in, categories[8] { definition, cooldown fraction }, category_count, wielded (definition index) }`. The cooldown fraction is the largest `remaining / cooldown` over the category's active accessory's activated effects ([action categories](action-categories.md#views)).

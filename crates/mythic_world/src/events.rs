@@ -46,6 +46,13 @@ pub enum SimEvent {
 		accessory: AccessoryId,
 		kind: ActivationKind,
 	},
+	/// A recipient effect (raycast or area) landed: `source` used accessory definition
+	/// `accessory`, and its effect applied to `target`. Self effects emit nothing.
+	Affected {
+		source: CharacterId,
+		target: CharacterId,
+		accessory: usize,
+	},
 	/// A missile hit something at `point` and is gone.
 	MissileImpact { point: Vector3 },
 	/// An attack (melee or missile) hit `target` at `point` and dealt damage: a wound worth

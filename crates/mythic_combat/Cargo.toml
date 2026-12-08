@@ -6,6 +6,7 @@ description = "Combat: attacks, missiles, damage, death and respawn, and the hos
 license.workspace = true
 
 [dependencies]
+mythic_accessories = { workspace = true }
 mythic_characters = { workspace = true }
 mythic_definitions = { workspace = true }
 mythic_factions = { workspace = true }

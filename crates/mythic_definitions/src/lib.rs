@@ -700,6 +700,62 @@ mod tests {
 	}
 
 	#[test]
+	fn recipients_and_conditions_parse() {
+		let defs = load_with_accessories(
+			MIN_STATS,
+			r#"{"accessories": [{"id": "a", "effects": [
+				{"trigger": "primary", "kind": "modify_resource", "resource": "hp", "amount": 3},
+				{"trigger": "primary", "kind": "modify_resource", "resource": "hp", "amount": 3,
+				 "recipient": "raycast", "range": 6, "conditions": [{"kind": "relationship", "is": ["ally", "self"]}]},
+				{"trigger": "secondary", "kind": "add_accessory", "accessory": "a", "duration": 2, "recipient": "area", "range": 3},
+				{"trigger": "addition", "kind": "modify_resource", "resource": "hp", "amount": 1, "recipient": "self"}
+			]}]}"#,
+			r#"{"characters": []}"#,
+		)
+		.unwrap();
+		use accessories::{EffectCondition, Recipient, Relation};
+		let effects = &defs.accessories[0].effects;
+		assert_eq!((effects[0].recipient, effects[0].conditions.len()), (Recipient::Holder, 0));
+		assert_eq!(effects[1].recipient, Recipient::Raycast { range: 6.0 });
+		let EffectCondition::Relationship { is } = effects[1].conditions[0];
+		assert!(is.contains(Relation::Ally) && is.contains(Relation::Itself));
+		assert!(!is.contains(Relation::Enemy) && !is.contains(Relation::Neutral));
+		assert_eq!(effects[2].recipient, Recipient::Area { range: 3.0 });
+		assert_eq!(effects[3].recipient, Recipient::Holder);
+	}
+
+	#[test]
+	fn invalid_recipients_and_conditions_fail_with_context() {
+		let chars = r#"{"characters": []}"#;
+		let one = |effect: &str| {
+			err_message(load_with_accessories(
+				MIN_STATS,
+				&format!(r#"{{"accessories": [{{"id": "a", "effects": [{effect}]}}]}}"#),
+				chars,
+			))
+		};
+		let heal = r#""kind": "modify_resource", "resource": "hp", "amount": 3"#;
+		assert!(one(&format!(r#"{{"trigger": "primary", {heal}, "recipient": "beam", "range": 2}}"#)).contains("unknown recipient 'beam'"));
+		assert!(one(&format!(r#"{{"trigger": "primary", {heal}, "recipient": "raycast"}}"#)).contains("needs a positive 'range'"));
+		assert!(one(&format!(r#"{{"trigger": "primary", {heal}, "recipient": "area", "range": 0}}"#)).contains("needs a positive 'range'"));
+		assert!(one(&format!(r#"{{"trigger": "primary", {heal}, "range": 2}}"#)).contains("does not take 'range'"));
+		assert!(one(&format!(r#"{{"trigger": "addition", {heal}, "recipient": "raycast", "range": 2}}"#))
+			.contains("'raycast' only applies to primary/secondary"));
+		assert!(one(&format!(r#"{{"trigger": "removal", {heal}, "recipient": "area", "range": 2}}"#))
+			.contains("'area' only applies to primary/secondary"));
+		assert!(one(r#"{"trigger": "primary", "kind": "melee", "damages": [{"type": "physical", "amount": 1}], "range": 1, "recipient": "area"}"#)
+			.contains("does not take a recipient"));
+		assert!(one(&format!(r#"{{"trigger": "primary", {heal}, "conditions": [{{"kind": "tag", "is": ["x"]}}]}}"#))
+			.contains("unknown condition kind 'tag'"));
+		assert!(one(&format!(r#"{{"trigger": "primary", {heal}, "conditions": [{{"kind": "relationship", "is": ["friend"]}}]}}"#))
+			.contains("unknown relation 'friend'"));
+		assert!(one(&format!(r#"{{"trigger": "primary", {heal}, "conditions": [{{"kind": "relationship"}}]}}"#))
+			.contains("needs a non-empty 'is'"));
+		assert!(one(r#"{"trigger": "passive", "kind": "modifier", "stat": "armor", "op": "add", "amount": 1, "conditions": [{"kind": "relationship", "is": ["self"]}]}"#)
+			.contains("does not take conditions"));
+	}
+
+	#[test]
 	fn accessory_categories_are_validated() {
 		let chars = r#"{"characters": []}"#;
 		let weapon = r#""effects": [{"trigger": "primary", "kind": "melee", "damages": [{"type": "physical", "amount": 1}], "range": 1}]"#;

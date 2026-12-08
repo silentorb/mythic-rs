@@ -495,3 +495,29 @@ fn a_duration_scaled_to_nothing_adds_nothing() {
 	assert!(matches!(outcome, Ok(UseOutcome::Used { .. })), "{outcome:?}");
 	assert_eq!(held(&world, &defs, id), vec!["blessing"]);
 }
+
+// ---- Recipient conditions (docs/features/accessories.md, "Recipients and conditions") ----
+
+#[test]
+fn relationship_conditions_judge_the_recipient_from_the_user() {
+	use mythic_definitions::accessories::{EffectCondition, Relation, RelationSet};
+	let (mut world, defs, player) = setup("player");
+	let ally = create_character(&mut world, &defs, "player").unwrap();
+	let enemy = create_character(&mut world, &defs, "wanderer").unwrap();
+	let custom_defs = custom(r#"{"accessories": []}"#);
+	let mut unaligned_world = World::default();
+	let a = create_character(&mut unaligned_world, &custom_defs, "c").unwrap();
+	let b = create_character(&mut unaligned_world, &custom_defs, "c").unwrap();
+	let c = |w: &World, id| w.character(id).unwrap().clone();
+	let (p, al, en) = (c(&world, player), c(&world, ally), c(&world, enemy));
+	assert_eq!(relation(&p, &p, &defs), Relation::Itself);
+	assert_eq!(relation(&p, &al, &defs), Relation::Ally);
+	assert_eq!(relation(&p, &en, &defs), Relation::Enemy);
+	assert_eq!(relation(&c(&unaligned_world, a), &c(&unaligned_world, b), &custom_defs), Relation::Neutral);
+	let only = |relations: &[Relation]| [EffectCondition::Relationship { is: RelationSet::of(relations) }];
+	assert!(conditions_met(&p, &al, &defs, &only(&[Relation::Ally])));
+	assert!(!conditions_met(&p, &en, &defs, &only(&[Relation::Ally])));
+	assert!(!conditions_met(&p, &p, &defs, &only(&[Relation::Ally])), "the user is not its own ally");
+	assert!(conditions_met(&p, &p, &defs, &only(&[Relation::Itself, Relation::Ally])));
+	assert!(conditions_met(&p, &en, &defs, &[]), "no conditions: anyone");
+}

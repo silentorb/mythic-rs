@@ -1,13 +1,14 @@
 //! Combat: attacks (melee, missiles), damage, death, corpses and respawn.
 //!
 //! Attacks are accessory effects (`melee`, `missile`); using one goes through the same
-//! `accessories::use_on_character` path for players and AI, then `attacks::dispatch`
+//! `accessories::use_accessory` path for players and AI, then `attacks::dispatch`
 //! turns it into world state (a missile) or a physics query (a melee sweep). Hits come
 //! back from physics services the next step (`attacks::resolve`).
 //! See docs/features/combat.md.
 
 pub mod attacks;
 pub mod damage;
+pub mod effects;
 pub mod life;
 pub mod missiles;
 pub mod services;

@@ -121,6 +121,52 @@ Each step (see [world and characters](world-and-characters.md#step-pipeline-once
 
 `StepSummary.uses` lists every activation outcome. `StepSummary.errors` lists accessory failures, which indicate a bug because data is validated at load; hosts should surface them.
 
+## Recipients and conditions
+
+Who an effect reaches, and who it may reach. This is a "best of" Marloth Unreal's `EffectRecipient` and `UEffectCondition`, and CompuQuest Kotlin's range-limited raycast heal. It applies to `modify_resource` and `add_accessory`.
+
+```json
+{ "trigger": "primary", "kind": "modify_resource", "resource": "health", "amount": 25,
+  "recipient": "raycast", "range": 6,
+  "conditions": [ { "kind": "relationship", "is": ["ally"] } ], "skills": ["nature"], "cooldown": 1.5 }
+```
+
+| `recipient` | Who receives the effect | When |
+|---|---|---|
+| `self` (default) | The holder | At once, as before |
+| `raycast` | The first living character along the user's aim within `range` m (walls block it). An AI user's chosen target receives it instead when within `range` (Kotlin's target-or-ray rule; Unreal `targetActor`). | Aim: next step, through a physics `Ray` (`Purpose::Raycast`). Chosen target: at once. |
+| `area` | Every living character whose body is within `range` m of the user's body, the user included (Unreal's distance check, no line of sight) | At once |
+
+**`conditions`** are checked against **every** recipient; Unreal checked them only for `area`. A recipient that fails one is skipped. The condition kind is:
+- `relationship`: `"is"` lists `self`, `ally`, `neutral` and/or `enemy`. The relation is judged from the user to the recipient through the factions document. `ally` is the same or an allied faction, not counting the user itself.
+
+Tag conditions (Unreal `UTagCondition`) come with tags.
+
+**Runtime:**
+- Using the effect checks and pays exactly as any use does, and the effect is skill-scaled by the **user's** skills.
+- A `self` effect applies to the holder if the holder meets its conditions.
+- `raycast` and `area` effects are not applied to the holder; the sim dispatches them (`mythic_combat::effects`). Each application emits `SimEvent::Affected { source, target, accessory }` (the C ABI's `MYTHIC_EVENT_AFFECTED`).
+- **A miss does nothing**: no character on the ray, a wall, out of range, or a failed condition. The cost and cooldown are spent anyway, like a missed swing.
+- **These effects are not damage.** A negative health `modify_resource` neither wounds nor kills. Harm goes through attacks and [damage types](damage-types.md).
+
+**Validation:**
+- an unknown recipient
+- `raycast`/`area` without a positive `range`
+- `range` on a `self` effect of these kinds
+- `raycast`/`area` on a non-activated trigger (addition and removal run inside the accessory runtime, which has no world to search)
+- a recipient or conditions on any other kind
+- an unknown condition kind or relation, or an empty `is`
+
+| Unreal / Kotlin | Here |
+|---|---|
+| Unreal `EffectRecipient::self` / `none` | `self` |
+| Unreal `raycast` (10,000 units, no conditions); Kotlin `raycast` (use range, target-or-ray) | `raycast` with `range`, conditions, and a chosen target first |
+| Unreal `targetActor` | A chosen target on `raycast` |
+| Unreal `area` | `area` |
+| Unreal and Kotlin `projectile` | Attacks (`missile`); area missiles come later |
+| Unreal and Kotlin `inFront` | Summon placement, later |
+| Unreal `UEffectCondition` list | `conditions` (`relationship` now; tags later) |
+
 ## Unreal mapping
 
 | Unreal | Here |
@@ -136,8 +182,8 @@ Each step (see [world and characters](world-and-characters.md#step-pipeline-once
 
 ## Not yet
 
-- Targeted recipients (`targetActor`), raycast and area effects, homing missiles.
-- Conditions beyond life/body/cooldown/cost, and tags as gameplay state (`UAddTags`, `UTagCondition`).
+- `projectile` and `inFront` recipients (area missiles, summon placement), homing missiles.
+- Condition kinds beyond `relationship`, and tags as gameplay state (`UAddTags`, `UTagCondition`).
 - `population` triggers, montages/animation-timed hits, third-person attachment visuals, and AI using non-attack abilities (such as dash).
 
 ## Testing

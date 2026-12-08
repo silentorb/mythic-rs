@@ -50,6 +50,8 @@ pub enum Purpose {
 		damages: DamageParts,
 		sector: Option<Sector>,
 	},
+	/// A raycast recipient effect: the first living character hit receives it.
+	Raycast(crate::effects::UsedEffect),
 }
 
 /// A horizontal (XY) wedge: from `origin` within `half_angle` (radians) of the unit

@@ -4,7 +4,7 @@
 //! queries and events out.
 
 use mythic_accessories::{self as accessories, Action, UseOutcome};
-use mythic_definitions::accessories::EffectKind;
+use mythic_definitions::accessories::{EffectKind, Recipient};
 use mythic_definitions::damage_types::DamageParts;
 use mythic_ai::{ActionRequest, AttackOption};
 use mythic_combat::{self as combat, attacks, life};
@@ -569,7 +569,7 @@ fn apply_ai_actions(
 		let Some(record) = world.character(character) else { continue };
 		let has_body = record.body.is_some();
 		let using = Use::Held(request.accessory);
-		activate(world, definitions, character, using, Action::Primary, has_body, Some(target), out);
+		activate(world, definitions, character, using, Action::Primary, has_body, Some((target, request.target)), out);
 	}
 }
 
@@ -583,7 +583,9 @@ enum Use {
 }
 
 /// Use an accessory's effect for `action`; a used attack is dispatched along the body's
-/// look, or at `target` when given (AI).
+/// look, or at `target` (point and character) when given (AI). Recipient effects go to
+/// their recipients: a raycast to the chosen target (when given) or along the aim, an area
+/// to everyone in range.
 #[allow(clippy::too_many_arguments)]
 fn activate(
 	world: &mut World,
@@ -592,7 +594,7 @@ fn activate(
 	using: Use,
 	action: Action,
 	has_body: bool,
-	target: Option<Vector3>,
+	target: Option<(Vector3, CharacterId)>,
 	out: &mut ActivationOut,
 ) {
 	let used = match using {
@@ -630,14 +632,45 @@ fn activate(
 		accessory,
 		kind: activation,
 	});
+	let definition = held.definition;
+	let recipient = definitions.accessories[definition].effects[effect].recipient;
+	let used = combat::effects::UsedEffect {
+		source: character,
+		accessory: definition,
+		effect,
+		kind,
+	};
 	let body = record.body.and_then(|b| world.body(b));
 	let Some(body) = body else { return };
 	let aim = match target {
-		Some(target) => combat::aim_at(&body.pose, target),
+		Some((point, _)) => combat::aim_at(&body.pose, point),
 		None => Some(combat::look_aim(&body.pose)),
 	};
-	let (Some(aim), body) = (aim, body.id) else { return };
-	attacks::dispatch(world, character, Some(body), kind, aim, out.queries, out.pending);
+	let body = body.id;
+	let applied = match recipient {
+		Recipient::Holder => {
+			let Some(aim) = aim else { return };
+			attacks::dispatch(world, character, Some(body), kind, aim, out.queries, out.pending);
+			Ok(())
+		}
+		Recipient::Area { range } => {
+			combat::effects::apply_area(world, definitions, used, range, out.events).map(|_| ())
+		}
+		Recipient::Raycast { range } => match target {
+			// A chosen target (AI) is used directly when in range (Kotlin's raycast heal).
+			Some((_, chosen)) => {
+				combat::effects::apply_to_target(world, definitions, used, chosen, range, out.events).map(|_| ())
+			}
+			None => {
+				let Some(aim) = aim else { return };
+				combat::effects::dispatch_raycast(world, used, Some(body), range, aim, out.queries, out.pending);
+				Ok(())
+			}
+		},
+	};
+	if let Err(e) = applied {
+		out.summary.errors.push((character, e));
+	}
 }
 
 /// The weapons (activatable accessories whose primary effect attacks) `character` holds.
