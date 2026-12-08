@@ -6,8 +6,9 @@
 //! See docs/features/accessories.md.
 
 use mythic_definitions::accessories::{
-	accessory_index, EffectCondition, EffectDefinition, EffectKind, OnDuplicate, Recipient, Relation, Trigger,
+	accessory_index, EffectCondition, EffectDefinition, EffectKind, OnDuplicate, Recipient, Relation, TagMode, Trigger,
 };
+use mythic_definitions::tags::TagCounts;
 use mythic_definitions::action_categories::ActionCategoryId;
 use mythic_definitions::Definitions;
 use mythic_world::error::SimError;
@@ -80,6 +81,22 @@ pub enum UseOutcome {
 	Unmet(Unmet),
 }
 
+/// A use's outcome, plus what was used when it succeeded: the accessory definition and
+/// the effect kind exactly as it applies (skill-scaled, attacks amplified), computed before
+/// any `expires_on_use` status ended. The sim dispatches with this kind.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct UseResult {
+	pub outcome: UseOutcome,
+	/// `Some((definition, kind))` when `outcome` is `Used`.
+	pub used: Option<(usize, EffectKind)>,
+}
+
+impl UseResult {
+	fn outcome(outcome: UseOutcome) -> Self {
+		Self { outcome, used: None }
+	}
+}
+
 fn duration_ok(duration: Option<f64>) -> Result<Option<f64>, SimError> {
 	match duration {
 		Some(d) if !(d.is_finite() && d > 0.0) => Err(SimError::InvalidDuration),
@@ -87,12 +104,22 @@ fn duration_ok(duration: Option<f64>) -> Result<Option<f64>, SimError> {
 	}
 }
 
-/// Passive modifier effects of every held accessory, sourced by accessory id. Pure.
-pub fn derive_modifiers(definitions: &Definitions, accessories: &[Accessory]) -> Vec<Modifier> {
+/// The tag counts `accessories` grant: every held instance counts once per tag of its
+/// definition, so a tag lasts until the last accessory granting it is removed. Pure.
+pub fn derive_tags(definitions: &Definitions, accessories: &[Accessory]) -> TagCounts {
+	TagCounts::derive(accessories.iter().map(|a| definitions.accessories[a.definition].tags.as_slice()))
+}
+
+/// Passive modifier effects of every accessory `character` holds whose conditions it meets
+/// (tested on the holder, using its already-derived `tags`), sourced by accessory id. Pure.
+pub fn derive_modifiers(definitions: &Definitions, character: &Character) -> Vec<Modifier> {
 	let mut modifiers = Vec::new();
-	for accessory in accessories {
+	for accessory in &character.accessories {
 		for effect in &definitions.accessories[accessory.definition].effects {
 			if let (Trigger::Passive, EffectKind::Modifier { stat, op, amount }) = (effect.trigger, effect.kind) {
+				if !conditions_met(character, character, definitions, &effect.conditions) {
+					continue;
+				}
 				modifiers.push(Modifier {
 					stat,
 					op,
@@ -105,9 +132,11 @@ pub fn derive_modifiers(definitions: &Definitions, accessories: &[Accessory]) ->
 	modifiers
 }
 
-/// Re-derive modifiers from accessories, then effective stats, then re-clamp resources.
+/// Re-derive tags, then (possibly tag-conditional) modifiers from accessories, then
+/// effective stats, then re-clamp resources.
 fn refresh(character: &mut Character, definitions: &Definitions) -> Result<(), SimError> {
-	character.modifiers = derive_modifiers(definitions, &character.accessories);
+	character.tags = derive_tags(definitions, &character.accessories);
+	character.modifiers = derive_modifiers(definitions, character);
 	mythic_resourceful::refresh(&mut character.stats, &definitions.stats, &character.modifiers)?;
 	Ok(())
 }
@@ -152,9 +181,58 @@ pub fn scale_kind(kind: EffectKind, multiplier: f64) -> EffectKind {
 	}
 }
 
-/// An effect's kind as `stats`' holder applies it (skill-scaled).
+/// How much `stats`' holder amplifies its attacks of `damage_type`: `Π (1 + a/100)` over the
+/// type's `amplified_by` attributes (untyped: 1). See docs/features/statuses.md.
+pub fn amplification(
+	stats: &StatBlock,
+	definitions: &Definitions,
+	damage_type: Option<mythic_definitions::damage_types::DamageTypeId>,
+) -> Result<f64, SimError> {
+	let Some(damage_type) = damage_type else { return Ok(1.0) };
+	let definition = definitions.damage_types.get(damage_type.index()).ok_or(SimError::UnknownDamageType)?;
+	let mut factor = 1.0;
+	for &stat in &definition.amplified_by {
+		factor *= 1.0 + attribute_value(stats, &definitions.stats, stat)? / 100.0;
+	}
+	Ok(factor.max(0.0))
+}
+
+/// An effect's kind as `stats`' holder applies it: skill-scaled, and attack damage
+/// amplified per part by the holder's `amplified_by` attributes.
 fn scaled(effect: &EffectDefinition, stats: &StatBlock, definitions: &Definitions) -> Result<EffectKind, SimError> {
-	Ok(scale_kind(effect.kind, skill_multiplier(stats, definitions, &effect.skills)?))
+	let kind = scale_kind(effect.kind, skill_multiplier(stats, definitions, &effect.skills)?);
+	let amplify = |damages: mythic_definitions::damage_types::DamageParts| -> Result<_, SimError> {
+		// Validate every part's type first so the infallible closure below can't fail.
+		for part in damages.iter() {
+			amplification(stats, definitions, part.damage_type)?;
+		}
+		Ok(damages.scaled_each(|part| amplification(stats, definitions, part.damage_type).unwrap_or(1.0)))
+	};
+	Ok(match kind {
+		EffectKind::Melee { damages, range, arc } => EffectKind::Melee {
+			damages: amplify(damages)?,
+			range,
+			arc,
+		},
+		EffectKind::Missile { damages, speed, range } => EffectKind::Missile {
+			damages: amplify(damages)?,
+			speed,
+			range,
+		},
+		other => other,
+	})
+}
+
+/// Is `character` hidden (from enemies)? It holds a passive `hidden` effect whose conditions
+/// it meets. See docs/features/statuses.md.
+pub fn is_hidden(character: &Character, definitions: &Definitions) -> bool {
+	character.accessories.iter().any(|a| {
+		definitions.accessories[a.definition].effects.iter().any(|e| {
+			e.trigger == Trigger::Passive
+				&& e.kind == EffectKind::Hidden
+				&& conditions_met(character, character, definitions, &e.conditions)
+		})
+	})
 }
 
 /// The skill-scaled kind of effect `effect` of accessory definition `definition` as
@@ -194,6 +272,14 @@ pub fn conditions_met(
 ) -> bool {
 	conditions.iter().all(|condition| match condition {
 		EffectCondition::Relationship { is } => is.contains(relation(user, recipient, definitions)),
+		EffectCondition::Tags { tags, mode } => {
+			let mut has = tags.as_slice().iter().map(|&t| recipient.tags.has(t));
+			match mode {
+				TagMode::All => has.all(|h| h),
+				TagMode::Any => has.any(|h| h),
+				TagMode::None => !has.any(|h| h),
+			}
+		}
 	})
 }
 
@@ -227,7 +313,7 @@ fn apply_instant(
 		// Attacks act on the world; the sim dispatches them after a successful use.
 		EffectKind::Melee { .. } | EffectKind::Missile { .. } => {}
 		// Passive and tick kinds never reach here (validated at load).
-		EffectKind::Modifier { .. } | EffectKind::ResourceRate { .. } => {}
+		EffectKind::Modifier { .. } | EffectKind::ResourceRate { .. } | EffectKind::Hidden => {}
 	}
 	Ok(())
 }
@@ -324,14 +410,20 @@ pub fn update_character(
 		return Err(SimError::InvalidDuration);
 	}
 	let mut expired = Vec::new();
-	for accessory in &mut character.accessories {
+	let Character { accessories, tags, .. } = character;
+	for accessory in accessories.iter_mut() {
 		if let Some(remaining) = accessory.remaining.as_mut() {
 			*remaining -= dt;
 			if *remaining <= 0.0 {
 				expired.push(accessory.id);
 			}
 		}
-		for cooldown in &mut accessory.cooldowns {
+		let effects = &definitions.accessories[accessory.definition].effects;
+		for (cooldown, effect) in accessory.cooldowns.iter_mut().zip(effects) {
+			// Paused while the holder has a tag the effect waits on (e.g. its own status).
+			if effect.cooldown_paused_by.iter().any(|&t| tags.has(t)) {
+				continue;
+			}
 			*cooldown = (*cooldown - dt).max(0.0);
 		}
 	}
@@ -381,14 +473,29 @@ pub fn use_accessory(
 	action: Action,
 	has_body: bool,
 ) -> Result<UseOutcome, SimError> {
+	use_accessory_result(character, definitions, next_id, index, action, has_body).map(|r| r.outcome)
+}
+
+/// `use_accessory`, also returning what was used (`UseResult`). A successful use first
+/// computes the effect as it applies, then ends the holder's other `expires_on_use`
+/// accessories (their removal effects fire), then applies a holder effect.
+pub fn use_accessory_result(
+	character: &mut Character,
+	definitions: &Definitions,
+	next_id: &mut u32,
+	index: usize,
+	action: Action,
+	has_body: bool,
+) -> Result<UseResult, SimError> {
 	let accessory = character.accessories.get(index).ok_or(SimError::UnknownAccessory)?;
+	let definition = accessory.definition;
 	let trigger = action.trigger();
 	let Some(effect_index) = definitions.accessories[accessory.definition]
 		.effects
 		.iter()
 		.position(|e| e.trigger == trigger)
 	else {
-		return Ok(UseOutcome::NothingToUse);
+		return Ok(UseResult::outcome(UseOutcome::NothingToUse));
 	};
 	let effect = definitions.accessories[accessory.definition].effects[effect_index].clone();
 	let accessory_id = accessory.id;
@@ -406,18 +513,33 @@ pub fn use_accessory(
 		unmet.insert(Unmet::COST);
 	}
 	if !unmet.is_empty() {
-		return Ok(UseOutcome::Unmet(unmet));
+		return Ok(UseResult::outcome(UseOutcome::Unmet(unmet)));
 	}
 	mythic_resourceful::pay(&mut character.stats, &definitions.stats, &effect.cost)?;
 	character.accessories[index].cooldowns[effect_index] = effect.cooldown;
+	// As it applies now, before any status this use ends (an attack breaking stealth still
+	// counts its stealth bonus).
+	let kind = scaled(&effect, &character.stats, definitions)?;
+	let to_holder = applies_to_holder(&effect, character, definitions);
+	let ending: Vec<AccessoryId> = character
+		.accessories
+		.iter()
+		.filter(|a| a.id != accessory_id && definitions.accessories[a.definition].expires_on_use)
+		.map(|a| a.id)
+		.collect();
+	for id in ending {
+		remove_from_character(character, definitions, next_id, id)?;
+	}
 	// Raycast and area effects reach other characters: the sim dispatches them.
-	if applies_to_holder(&effect, character, definitions) {
-		let kind = scaled(&effect, &character.stats, definitions)?;
+	if to_holder {
 		apply_instant(character, definitions, next_id, kind)?;
 	}
-	Ok(UseOutcome::Used {
-		accessory: accessory_id,
-		effect: effect_index,
+	Ok(UseResult {
+		outcome: UseOutcome::Used {
+			accessory: accessory_id,
+			effect: effect_index,
+		},
+		used: Some((definition, kind)),
 	})
 }
 
@@ -432,14 +554,26 @@ pub fn use_category(
 	action: Action,
 	has_body: bool,
 ) -> Result<UseOutcome, SimError> {
+	use_category_result(character, definitions, next_id, category, action, has_body).map(|r| r.outcome)
+}
+
+/// `use_category`, also returning what was used (`UseResult`).
+pub fn use_category_result(
+	character: &mut Character,
+	definitions: &Definitions,
+	next_id: &mut u32,
+	category: ActionCategoryId,
+	action: Action,
+	has_body: bool,
+) -> Result<UseResult, SimError> {
 	let Some(index) = active_in_category(character, definitions, category) else {
-		return Ok(UseOutcome::NothingToUse);
+		return Ok(UseResult::outcome(UseOutcome::NothingToUse));
 	};
-	let outcome = use_accessory(character, definitions, next_id, index, action, has_body)?;
-	if matches!(outcome, UseOutcome::Used { .. }) {
+	let result = use_accessory_result(character, definitions, next_id, index, action, has_body)?;
+	if matches!(result.outcome, UseOutcome::Used { .. }) {
 		character.last_used_category = Some(category);
 	}
-	Ok(outcome)
+	Ok(result)
 }
 
 /// The accessory a player wields (for the view model): the active accessory of the last
@@ -498,8 +632,20 @@ pub fn use_category_ability(
 	action: Action,
 	has_body: bool,
 ) -> Result<UseOutcome, SimError> {
+	use_category_ability_result(world, definitions, character, category, action, has_body).map(|r| r.outcome)
+}
+
+/// `use_category_result` by character id.
+pub fn use_category_ability_result(
+	world: &mut World,
+	definitions: &Definitions,
+	character: CharacterId,
+	category: ActionCategoryId,
+	action: Action,
+	has_body: bool,
+) -> Result<UseResult, SimError> {
 	let (character, next_id) = split(world, character)?;
-	use_category(character, definitions, next_id, category, action, has_body)
+	use_category_result(character, definitions, next_id, category, action, has_body)
 }
 
 /// `use_accessory` on held accessory `accessory` by character id (AI: any held accessory,
@@ -512,13 +658,25 @@ pub fn use_held_accessory(
 	action: Action,
 	has_body: bool,
 ) -> Result<UseOutcome, SimError> {
+	use_held_accessory_result(world, definitions, character, accessory, action, has_body).map(|r| r.outcome)
+}
+
+/// `use_held_accessory`, also returning what was used (`UseResult`).
+pub fn use_held_accessory_result(
+	world: &mut World,
+	definitions: &Definitions,
+	character: CharacterId,
+	accessory: AccessoryId,
+	action: Action,
+	has_body: bool,
+) -> Result<UseResult, SimError> {
 	let (character, next_id) = split(world, character)?;
 	let index = character
 		.accessories
 		.iter()
 		.position(|a| a.id == accessory)
 		.ok_or(SimError::UnknownAccessory)?;
-	use_accessory(character, definitions, next_id, index, action, has_body)
+	use_accessory_result(character, definitions, next_id, index, action, has_body)
 }
 
 /// Update every character (with or without a body). Returns per-character failures.

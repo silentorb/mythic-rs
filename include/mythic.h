@@ -158,6 +158,7 @@ typedef struct MythicPlayerView {
 	MythicCategoryView categories[MYTHIC_MAX_ACTION_CATEGORIES]; /* declaration order */
 	uint32_t category_count; /* categories used */
 	int32_t wielded_definition; /* the last used category's active accessory, -1 = none */
+	uint32_t hidden; /* hidden from enemies (a held "hidden" status) */
 } MythicPlayerView;
 
 typedef struct MythicBodyView {
@@ -166,6 +167,7 @@ typedef struct MythicBodyView {
 	uint32_t corpse;
 	float health;
 	float health_max;
+	uint32_t hidden; /* hidden from enemies (a held "hidden" status) */
 } MythicBodyView;
 
 typedef struct MythicSim MythicSim;

@@ -34,7 +34,7 @@ The AI never reads `World`. Each think gets a `ThinkContext` built by the sim, w
 
 `mythic_ai::think` runs `knowledge::perceive`, then `decision::update_decision`, then `actuation::on_goal_changed` (only if the goal type changed; it clears actuation timers and facing and requests `Stop`), then `actuation::actuate`. It returns at most one `NavRequest` (`MoveTo(point)` or `Stop`), which the sim hands to the body's crowd agent.
 
-**Knowledge (`knowledge.rs`).** A character is seen when it is within `AiProfile.sight_range` and a **navmesh raycast** from the viewer reaches it. This approximates line of sight, because walls cut the navmesh. A viewer that is off the mesh (mid-jump) sees freely. Seen characters update their last-known location and time. Characters unseen for 10 s are forgotten. `known_location(…, max_age)` is Unreal's `getActorLocation(actor, maxAge)`.
+**Knowledge (`knowledge.rs`).** A character is seen when it is within `AiProfile.sight_range` and a **navmesh raycast** from the viewer reaches it. This approximates line of sight, because walls cut the navmesh. A viewer that is off the mesh (mid-jump) sees freely. **Hidden enemies** (characters holding a [`hidden` status](statuses.md) whose faction is an enemy of the viewer's) are skipped; allies and neutrals still see them. Seen characters update their last-known location and time. Characters unseen for 10 s are forgotten. `known_location(…, max_age)` is Unreal's `getActorLocation(actor, maxAge)`.
 
 **Decision (`decision.rs`, port of `routeDeciding`).**
 
@@ -125,7 +125,7 @@ The optional `"ai"` object on a character definition becomes `AiProfile`:
 
 ## Not ported yet
 
-These are deferred to later sessions: resource gathering and delivery (`ResourceGathering*`), stealth damage, personality, the async obstruction trace before firing (perception's line of sight stands in), a random `accessoryOffset` when attacking, `isCharacterBusy` / `canMove` checks (they need stuns), and the `Tag_State_Fighting` tag on goal change.
+These are deferred to later sessions: resource gathering and delivery (`ResourceGathering*`), stealth damage (Unreal's draining stealth resource; hiding itself is the `hidden` status), personality, the async obstruction trace before firing (perception's line of sight stands in), a random `accessoryOffset` when attacking, `isCharacterBusy` / `canMove` checks (they need stuns), and the `Tag_State_Fighting` tag on goal change.
 
 ## Testing
 

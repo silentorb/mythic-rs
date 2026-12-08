@@ -7,6 +7,7 @@
 use crate::damage_types::{damage_type_id, DamagePart, DamageParts, DamageTypeDefinition, MAX_DAMAGE_PARTS};
 use crate::action_categories::{action_category_id, ActionCategoryDefinition, ActionCategoryId};
 use crate::skills::SkillsDefinition;
+use crate::tags::{tag_id, TagId, TagList};
 use mythic_data::DefinitionError;
 use mythic_resourceful::{stat_id, Cost, ModifierOp, StatId, StatKind, StatRegistry};
 use serde::Deserialize;
@@ -51,6 +52,9 @@ pub enum EffectKind {
 	/// Launch a missile along the aim at `speed` m/s that flies at most `range` m, dealing
 	/// `damages` to the body it hits.
 	Missile { damages: DamageParts, speed: f32, range: f32 },
+	/// Passive: while held (and its conditions met), the holder is hidden from enemies'
+	/// AI perception (Kotlin `invisible`, Unreal `Tag_Actor_Invisible_To_Enemies`).
+	Hidden,
 }
 
 impl EffectKind {
@@ -77,8 +81,12 @@ pub struct EffectDefinition {
 	pub skills: Vec<StatId>,
 	/// Who receives the effect (`modify_resource` / `add_accessory`; others: `Holder`).
 	pub recipient: Recipient,
-	/// Every recipient must meet all of these, or it is skipped.
+	/// Every recipient must meet all of these, or it is skipped. On a passive `modifier` or
+	/// `hidden` effect they are tested on the holder: the effect counts only while they hold.
 	pub conditions: Vec<EffectCondition>,
+	/// The cooldown does not count down while the holder has any of these tags (Kotlin
+	/// `cooldownDelayEffect`): e.g. invisibility waits until its `invisible` status ends.
+	pub cooldown_paused_by: Vec<TagId>,
 }
 
 /// Who receives an effect (Unreal `EffectRecipient`; see docs/features/accessories.md,
@@ -130,12 +138,26 @@ impl RelationSet {
 	}
 }
 
-/// A per-effect condition on each recipient (Unreal `UEffectCondition`). More kinds (tags,
-/// movement…) are added as variants.
+/// How a `tags` condition matches its list (Unreal `CollectionConditionFunction`, plus any).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TagMode {
+	/// Has every listed tag.
+	All,
+	/// Has at least one.
+	Any,
+	/// Has none of them.
+	None,
+}
+
+/// A per-effect condition on each recipient (Unreal `UEffectCondition`). More kinds
+/// (movement…) are added as variants.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum EffectCondition {
 	/// The recipient's relation to the user is one of `is`.
 	Relationship { is: RelationSet },
+	/// The recipient's tags (granted by its held accessories) match `tags` by `mode`
+	/// (Unreal `UTagCondition`).
+	Tags { tags: TagList, mode: TagMode },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -151,7 +173,10 @@ pub enum OnDuplicate {
 #[derive(Clone, Debug, PartialEq)]
 pub struct AccessoryDefinition {
 	pub id: String,
-	pub tags: Vec<String>,
+	/// Tags its holder has while holding it (counted per held instance; see `crate::tags`).
+	pub tags: Vec<TagId>,
+	/// Removed when its holder uses any other accessory (Kotlin `removeOnUseAny`).
+	pub expires_on_use: bool,
 	/// The action category whose buttons use it (players); `None`: players can't use it
 	/// (AI can still use its attacks). Only on activatable accessories.
 	pub category: Option<ActionCategoryId>,
@@ -185,6 +210,8 @@ struct RawAccessory {
 	#[serde(default)]
 	tags: Vec<String>,
 	category: Option<String>,
+	#[serde(default)]
+	expires_on_use: bool,
 	on_duplicate: Option<String>,
 	#[serde(default)]
 	effects: Vec<RawEffect>,
@@ -217,6 +244,8 @@ struct RawEffect {
 	recipient: Option<String>,
 	#[serde(default)]
 	conditions: Vec<RawCondition>,
+	#[serde(default)]
+	cooldown_paused_by: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -225,6 +254,9 @@ struct RawCondition {
 	kind: String,
 	#[serde(default)]
 	is: Vec<String>,
+	#[serde(default)]
+	tags: Vec<String>,
+	mode: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -378,6 +410,7 @@ fn parse_effect(
 	types: &[DamageTypeDefinition],
 	skills: &SkillsDefinition,
 	ids: &[String],
+	tag_names: &[String],
 ) -> Result<EffectDefinition, DefinitionError> {
 	let trigger = parse_trigger(&raw.trigger).ok_or_else(|| at.err(format!("unknown trigger '{}'", raw.trigger)))?;
 	let (kind, allowed_triggers): (EffectKind, &[Trigger]) = match raw.kind.as_str() {
@@ -396,6 +429,10 @@ fn parse_effect(
 				},
 				&[Trigger::Passive],
 			)
+		}
+		"hidden" => {
+			check_fields(at, raw, &[])?;
+			(EffectKind::Hidden, &[Trigger::Passive])
 		}
 		"resource_rate" => {
 			check_fields(at, raw, &["resource", "per_second"])?;
@@ -492,7 +529,11 @@ fn parse_effect(
 	let cooldown = non_negative(at, "cooldown", raw.cooldown.unwrap_or(0.0))?;
 	let effect_skills = parse_effect_skills(at, raw, &kind, registry, skills)?;
 	let recipient = parse_recipient(at, raw, &kind, trigger)?;
-	let conditions = parse_conditions(at, raw, &kind)?;
+	let conditions = parse_conditions(at, raw, &kind, tag_names)?;
+	let cooldown_paused_by = parse_listed_tags(at, "cooldown_paused_by", &raw.cooldown_paused_by, tag_names)?;
+	if !cooldown_paused_by.is_empty() && !trigger.is_activated() {
+		return Err(at.err("'cooldown_paused_by' only applies to primary/secondary triggers"));
+	}
 	Ok(EffectDefinition {
 		trigger,
 		kind,
@@ -501,7 +542,22 @@ fn parse_effect(
 		skills: effect_skills,
 		recipient,
 		conditions,
+		cooldown_paused_by,
 	})
+}
+
+/// Resolve listed tag names (each must be granted by some accessory, which catches typos).
+fn parse_listed_tags(at: &Where, field: &str, names: &[String], tag_names: &[String]) -> Result<Vec<TagId>, DefinitionError> {
+	let mut tags = Vec::with_capacity(names.len());
+	for name in names {
+		let tag = tag_id(tag_names, name)
+			.ok_or_else(|| at.err(format!("'{field}': no accessory grants tag '{name}'")))?;
+		if tags.contains(&tag) {
+			return Err(at.err(format!("'{field}' lists tag '{name}' more than once")));
+		}
+		tags.push(tag);
+	}
+	Ok(tags)
 }
 
 /// `recipient` names someone other than the holder (so the kind takes a `range`; an
@@ -547,11 +603,17 @@ fn parse_recipient(at: &Where, raw: &RawEffect, kind: &EffectKind, trigger: Trig
 	}
 }
 
-fn parse_conditions(at: &Where, raw: &RawEffect, kind: &EffectKind) -> Result<Vec<EffectCondition>, DefinitionError> {
+fn parse_conditions(
+	at: &Where,
+	raw: &RawEffect,
+	kind: &EffectKind,
+	tag_names: &[String],
+) -> Result<Vec<EffectCondition>, DefinitionError> {
 	if raw.conditions.is_empty() {
 		return Ok(Vec::new());
 	}
-	if !takes_recipient(kind) {
+	let conditional = takes_recipient(kind) || matches!(kind, EffectKind::Modifier { .. } | EffectKind::Hidden);
+	if !conditional {
 		return Err(at.err(format!("kind '{}' does not take conditions", raw.kind)));
 	}
 	raw.conditions
@@ -578,7 +640,23 @@ fn parse_conditions(at: &Where, raw: &RawEffect, kind: &EffectKind) -> Result<Ve
 					is: RelationSet::of(&relations),
 				})
 			}
-			other => Err(at.err(format!("unknown condition kind '{other}' (expected relationship)"))),
+			"tags" => {
+				let listed = parse_listed_tags(at, "tags", &condition.tags, tag_names)?;
+				let tags = TagList::from_slice(&listed).ok_or_else(|| {
+					at.err(format!(
+						"condition 'tags' needs 1 to {} tags",
+						crate::tags::MAX_LISTED_TAGS
+					))
+				})?;
+				let mode = match condition.mode.as_deref().unwrap_or("all") {
+					"all" => TagMode::All,
+					"any" => TagMode::Any,
+					"none" => TagMode::None,
+					other => return Err(at.err(format!("unknown tags mode '{other}' (expected all, any or none)"))),
+				};
+				Ok(EffectCondition::Tags { tags, mode })
+			}
+			other => Err(at.err(format!("unknown condition kind '{other}' (expected relationship or tags)"))),
 		})
 		.collect()
 }
@@ -659,13 +737,28 @@ pub fn parse_accessories(
 	types: &[DamageTypeDefinition],
 	skills: &SkillsDefinition,
 	categories: &[ActionCategoryDefinition],
-) -> Result<Vec<AccessoryDefinition>, DefinitionError> {
+) -> Result<(Vec<AccessoryDefinition>, Vec<String>), DefinitionError> {
 	let raw: RawDocument = serde_json::from_slice(bytes).map_err(|e| error(e.to_string()))?;
 	let ids: Vec<String> = raw.accessories.iter().map(|a| a.id.clone()).collect();
 	for (i, id) in ids.iter().enumerate() {
 		if ids[..i].contains(id) {
 			return Err(error(format!("duplicate accessory '{id}'")));
 		}
+	}
+	// Intern every granted tag (first-seen order) before effects resolve tag names.
+	let mut tag_names: Vec<String> = Vec::new();
+	for accessory in &raw.accessories {
+		for (i, tag) in accessory.tags.iter().enumerate() {
+			if tag.is_empty() || accessory.tags[..i].contains(tag) {
+				return Err(error(format!("accessory '{}': empty or repeated tag '{tag}'", accessory.id)));
+			}
+			if !tag_names.contains(tag) {
+				tag_names.push(tag.clone());
+			}
+		}
+	}
+	if tag_names.len() > usize::from(u16::MAX) {
+		return Err(error("too many tags"));
 	}
 	let mut accessories = Vec::with_capacity(raw.accessories.len());
 	for accessory in &raw.accessories {
@@ -695,6 +788,7 @@ pub fn parse_accessories(
 					types,
 					skills,
 					&ids,
+					&tag_names,
 				)
 			})
 			.collect::<Result<Vec<_>, _>>()?;
@@ -715,12 +809,13 @@ pub fn parse_accessories(
 		};
 		accessories.push(AccessoryDefinition {
 			id: accessory.id.clone(),
-			tags: accessory.tags.clone(),
+			tags: accessory.tags.iter().filter_map(|t| tag_id(&tag_names, t)).collect(),
+			expires_on_use: accessory.expires_on_use,
 			category,
 			on_duplicate,
 			effects,
 		});
 	}
 	check_addition_cycles(&accessories)?;
-	Ok(accessories)
+	Ok((accessories, tag_names))
 }

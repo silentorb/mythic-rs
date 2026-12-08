@@ -16,6 +16,7 @@ pub mod accessories;
 pub mod action_categories;
 pub mod damage_types;
 pub mod skills;
+pub mod tags;
 
 use mythic_ai::AiProfile;
 use mythic_data::{definition_error, find_document, DataDocument, DefinitionError};
@@ -66,6 +67,8 @@ pub struct Definitions {
 	/// The game's action buttons, in order (`ActionCategoryId` indexes this).
 	pub action_categories: Vec<ActionCategoryDefinition>,
 	pub accessories: Vec<AccessoryDefinition>,
+	/// Tag names accessories grant (`tags::TagId` indexes this).
+	pub tags: Vec<String>,
 	pub characters: Vec<CharacterDefinition>,
 	pub factions: Factions,
 	pub core: CoreStats,
@@ -301,7 +304,7 @@ pub fn load_definitions(documents: &[DataDocument]) -> Result<Definitions, Defin
 	let damage_types = parse_damage_types(find_document(documents, DAMAGE_TYPES_DOCUMENT)?, &stats)?;
 	let skills = parse_skills(find_document(documents, SKILLS_DOCUMENT)?, &stats)?;
 	let action_categories = parse_action_categories(find_document(documents, ACTION_CATEGORIES_DOCUMENT)?)?;
-	let accessories = parse_accessories(
+	let (accessories, tags) = parse_accessories(
 		find_document(documents, ACCESSORIES_DOCUMENT)?,
 		&stats,
 		&damage_types,
@@ -317,6 +320,7 @@ pub fn load_definitions(documents: &[DataDocument]) -> Result<Definitions, Defin
 		skills,
 		action_categories,
 		accessories,
+		tags,
 		characters,
 		factions,
 		core,
@@ -717,7 +721,9 @@ mod tests {
 		let effects = &defs.accessories[0].effects;
 		assert_eq!((effects[0].recipient, effects[0].conditions.len()), (Recipient::Holder, 0));
 		assert_eq!(effects[1].recipient, Recipient::Raycast { range: 6.0 });
-		let EffectCondition::Relationship { is } = effects[1].conditions[0];
+		let EffectCondition::Relationship { is } = effects[1].conditions[0] else {
+			panic!("expected a relationship condition");
+		};
 		assert!(is.contains(Relation::Ally) && is.contains(Relation::Itself));
 		assert!(!is.contains(Relation::Enemy) && !is.contains(Relation::Neutral));
 		assert_eq!(effects[2].recipient, Recipient::Area { range: 3.0 });
@@ -751,8 +757,62 @@ mod tests {
 			.contains("unknown relation 'friend'"));
 		assert!(one(&format!(r#"{{"trigger": "primary", {heal}, "conditions": [{{"kind": "relationship"}}]}}"#))
 			.contains("needs a non-empty 'is'"));
-		assert!(one(r#"{"trigger": "passive", "kind": "modifier", "stat": "armor", "op": "add", "amount": 1, "conditions": [{"kind": "relationship", "is": ["self"]}]}"#)
+		assert!(one(r#"{"trigger": "tick", "kind": "resource_rate", "resource": "hp", "per_second": 1, "conditions": [{"kind": "relationship", "is": ["self"]}]}"#)
 			.contains("does not take conditions"));
+	}
+
+	#[test]
+	fn status_tags_and_switches_parse() {
+		let defs = load_with_accessories(
+			MIN_STATS,
+			r#"{"accessories": [
+				{"id": "invisible", "tags": ["invisible", "stealthy"], "expires_on_use": true,
+				 "effects": [{"trigger": "passive", "kind": "hidden"}]},
+				{"id": "cloak", "tags": ["stealthy"]},
+				{"id": "backstab", "effects": [{"trigger": "passive", "kind": "modifier", "stat": "armor", "op": "add", "amount": 100,
+					"conditions": [{"kind": "tags", "tags": ["invisible"]}, {"kind": "tags", "tags": ["stealthy", "invisible"], "mode": "any"}]}]},
+				{"id": "invisibility", "effects": [{"trigger": "primary", "kind": "add_accessory", "accessory": "invisible", "duration": 5,
+					"cooldown": 4, "cooldown_paused_by": ["invisible"]}]}
+			]}"#,
+			r#"{"characters": []}"#,
+		)
+		.unwrap();
+		use accessories::{accessory_index, EffectCondition, EffectKind, TagMode};
+		assert_eq!(defs.tags, vec!["invisible".to_string(), "stealthy".to_string()]);
+		let get = |id: &str| &defs.accessories[accessory_index(&defs.accessories, id).unwrap()];
+		let (invisible, stealthy) = (tags::TagId(0), tags::TagId(1));
+		assert_eq!(get("invisible").tags, vec![invisible, stealthy]);
+		assert!(get("invisible").expires_on_use && !get("cloak").expires_on_use);
+		assert_eq!(get("invisible").effects[0].kind, EffectKind::Hidden);
+		let conditions = &get("backstab").effects[0].conditions;
+		let EffectCondition::Tags { tags, mode } = conditions[1] else { panic!("expected a tags condition") };
+		assert_eq!((tags.as_slice(), mode), (&[stealthy, invisible][..], TagMode::Any));
+		assert!(matches!(conditions[0], EffectCondition::Tags { mode: TagMode::All, .. }));
+		assert_eq!(get("invisibility").effects[0].cooldown_paused_by, vec![invisible]);
+	}
+
+	#[test]
+	fn invalid_status_data_fails_with_context() {
+		let chars = r#"{"characters": []}"#;
+		let acc = |body: &str| err_message(load_with_accessories(MIN_STATS, body, chars));
+		let with_tagged = |effect: &str| {
+			acc(&format!(r#"{{"accessories": [{{"id": "s", "tags": ["calm"]}}, {{"id": "a", "effects": [{effect}]}}]}}"#))
+		};
+		assert!(acc(r#"{"accessories": [{"id": "a", "tags": ["x", "x"]}]}"#).contains("empty or repeated tag 'x'"));
+		assert!(with_tagged(r#"{"trigger": "passive", "kind": "modifier", "stat": "armor", "op": "add", "amount": 1, "conditions": [{"kind": "tags", "tags": ["angry"]}]}"#)
+			.contains("no accessory grants tag 'angry'"));
+		assert!(with_tagged(r#"{"trigger": "passive", "kind": "modifier", "stat": "armor", "op": "add", "amount": 1, "conditions": [{"kind": "tags", "tags": []}]}"#)
+			.contains("needs 1 to 8 tags"));
+		assert!(with_tagged(r#"{"trigger": "passive", "kind": "hidden", "conditions": [{"kind": "tags", "tags": ["calm"], "mode": "some"}]}"#)
+			.contains("unknown tags mode 'some'"));
+		assert!(with_tagged(r#"{"trigger": "primary", "kind": "hidden"}"#).contains("cannot use trigger 'primary'"));
+		assert!(with_tagged(r#"{"trigger": "passive", "kind": "modifier", "stat": "armor", "op": "add", "amount": 1, "cooldown_paused_by": ["calm"]}"#)
+			.contains("'cooldown_paused_by' only applies to primary/secondary"));
+		assert!(with_tagged(r#"{"trigger": "primary", "kind": "modify_resource", "resource": "hp", "amount": 1, "cooldown_paused_by": ["nope"]}"#)
+			.contains("no accessory grants tag 'nope'"));
+		let types = |body: &str| err_message(load_all(MIN_STATS, body, r#"{"accessories": []}"#, chars));
+		assert!(types(r#"{"damage_types": [{"id": "a", "amplified_by": ["hp"]}]}"#).contains("'hp' is not an attribute"));
+		assert!(types(r#"{"damage_types": [{"id": "a", "amplified_by": ["nope"]}]}"#).contains("unknown stat 'nope'"));
 	}
 
 	#[test]

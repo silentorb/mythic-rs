@@ -863,3 +863,79 @@ fn a_chosen_target_in_range_receives_a_raycast_effect_directly() {
 	assert_eq!(a.health(far), 50.0);
 	assert_eq!(affected(&events), vec![ally]);
 }
+
+// ---- Statuses (docs/features/statuses.md) ----
+
+const SNEAK: ActionCategoryId = ActionCategoryId(3);
+
+/// The fixture plus Kotlin's Ninja as data: an `ambush` attribute amplifying physical
+/// damage; `invisibility` (category sneak) adds `invisible` (tag invisible, hidden, ends on
+/// use) for 5 s; `backstab` gives +100 ambush while invisible. The hero holds both. (Allies'
+/// AI still seeing a hidden character is covered by `mythic_ai::knowledge` tests.)
+fn ninja_arena() -> Arena {
+	patched_arena(|name, text| match name {
+		"stats" => text.replacen("\"stats\": [", r#""stats": [ { "key": "ambush", "kind": "attribute" },"#, 1),
+		"damage_types" => text.replacen(r#""resisted_by": ["armor"]"#, r#""resisted_by": ["armor"], "amplified_by": ["ambush"]"#, 1),
+		"action_categories" => text.replacen(
+			r#"{ "id": "mobility", "description": "Movement abilities (Shift / B)." }"#,
+			r#"{ "id": "mobility", "description": "Movement abilities (Shift / B)." }, { "id": "sneak" }"#,
+			1,
+		),
+		"accessories" => text.replacen(
+			r#""accessories": ["#,
+			r#""accessories": [
+				{ "id": "invisible", "tags": ["invisible"], "expires_on_use": true,
+				  "effects": [ { "trigger": "passive", "kind": "hidden" } ] },
+				{ "id": "invisibility", "category": "sneak", "effects": [ { "trigger": "primary", "kind": "add_accessory",
+					"accessory": "invisible", "duration": 5, "cooldown": 4, "cooldown_paused_by": ["invisible"] } ] },
+				{ "id": "backstab", "effects": [ { "trigger": "passive", "kind": "modifier", "stat": "ambush", "op": "add",
+					"amount": 100, "conditions": [ { "kind": "tags", "tags": ["invisible"] } ] } ] },"#,
+			1,
+		),
+		"characters" => text.replacen(
+			r#""accessories": ["stamina_regen", "sword", "missile_wand", "dash"]"#,
+			r#""accessories": ["stamina_regen", "sword", "missile_wand", "dash", "invisibility", "backstab"]"#,
+			1,
+		),
+		_ => text,
+	})
+}
+
+#[test]
+fn backstab_doubles_the_attack_that_breaks_invisibility() {
+	let mut a = ninja_arena();
+	let (monster, _) = a.spawn("wanderer", 0.0, 1.5, false);
+	a.press(SNEAK);
+	assert!(a.sim.player_view(a.player).unwrap().hidden);
+	let events = a.press(MELEE);
+	assert!(!a.sim.player_view(a.player).unwrap().hidden, "the swing ends invisibility");
+	assert!(!events.is_empty());
+	a.step(None, false);
+	assert_eq!(a.health(monster), 50.0, "25 × (1 + 100%)");
+	// The next swing (after the 0.5 s cooldown) is ordinary.
+	a.run(0.6, false);
+	a.press(MELEE);
+	a.step(None, false);
+	assert_eq!(a.health(monster), 25.0);
+}
+
+#[test]
+fn hidden_players_are_unseen_by_enemy_ai_until_the_status_ends() {
+	let attacking = |a: &Arena, ai: CharacterId| {
+		a.sim.world.controllers.iter().any(|c| {
+			c.body.and_then(|b| a.sim.world.body(b)).is_some_and(|b| b.character == ai)
+				&& matches!(&c.kind, ControllerKind::Ai(i) if i.decision.goal == Goal::Attack { target: a.hero })
+		})
+	};
+	let mut a = ninja_arena();
+	floor(&mut a.sim);
+	a.press(SNEAK);
+	let (wanderer, _) = a.spawn("wanderer", 0.0, 6.0, true);
+	a.run(1.0, false);
+	assert!(a.sim.is_hidden(a.hero));
+	assert!(!attacking(&a, wanderer), "a hidden enemy is not perceived");
+	// Invisibility lasts 5 s; then the wanderer sees and attacks.
+	a.run(5.0, false);
+	assert!(!a.sim.is_hidden(a.hero));
+	assert!(attacking(&a, wanderer));
+}

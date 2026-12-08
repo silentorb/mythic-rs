@@ -114,6 +114,8 @@ pub struct PlayerView {
 	/// Definition index of the wielded accessory (the view model): the last used
 	/// category's active accessory, else the first category's that has one.
 	pub wielded: Option<usize>,
+	/// The character is hidden from enemies (a held `hidden` status), for presentation.
+	pub hidden: bool,
 }
 
 /// Why `Sim::load_definitions` refused a definition set.
@@ -334,6 +336,15 @@ impl Sim {
 
 	/// HUD state for `player`'s character. `None` for an unknown player or before
 	/// definitions load; a player without a character gets the default view.
+	/// Is `character` hidden from enemies (a held `hidden` status)? False before definitions
+	/// load or for an unknown character.
+	pub fn is_hidden(&self, character: CharacterId) -> bool {
+		match (self.definitions.as_ref(), self.world.character(character)) {
+			(Some(definitions), Some(record)) => accessories::is_hidden(record, definitions),
+			_ => false,
+		}
+	}
+
 	pub fn player_view(&self, player: mythic_ids::PlayerId) -> Option<PlayerView> {
 		let definitions = self.definitions.as_ref()?;
 		let player = self.world.player(player)?;
@@ -387,6 +398,7 @@ impl Sim {
 			categories,
 			category_count,
 			wielded: accessories::wielded(character, definitions).map(|i| character.accessories[i].definition),
+			hidden: accessories::is_hidden(character, definitions),
 		})
 	}
 
@@ -411,7 +423,7 @@ impl Sim {
 		};
 		navigation::reconcile(nav, world, |body| body_params_by_id(world, Some(defs), body).walk_speed);
 
-		let others = observed_bodies(world);
+		let others = observed_bodies(world, defs);
 		for controller in &mut world.controllers {
 			if let (ControllerKind::Ai(intellect), Some(_)) = (&mut controller.kind, controller.body) {
 				if intellect.next_think_tick.is_none() {
@@ -599,29 +611,25 @@ fn activate(
 ) {
 	let used = match using {
 		Use::Category(category) => {
-			accessories::use_category_ability(world, definitions, character, category, action, has_body)
+			accessories::use_category_ability_result(world, definitions, character, category, action, has_body)
 		}
-		Use::Held(accessory) => accessories::use_held_accessory(world, definitions, character, accessory, action, has_body),
+		Use::Held(accessory) => {
+			accessories::use_held_accessory_result(world, definitions, character, accessory, action, has_body)
+		}
 	};
-	let outcome = match used {
-		Ok(outcome) => outcome,
+	let result = match used {
+		Ok(result) => result,
 		Err(e) => {
 			out.summary.errors.push((character, e));
 			return;
 		}
 	};
-	out.summary.uses.push((character, action, outcome));
-	let UseOutcome::Used { accessory, effect } = outcome else { return };
+	out.summary.uses.push((character, action, result.outcome));
+	let UseOutcome::Used { accessory, effect } = result.outcome else { return };
+	// The kind as it applied at use (skill-scaled, amplified, before any status it ended);
+	// a missile keeps these numbers in flight.
+	let Some((definition, kind)) = result.used else { return };
 	let Some(record) = world.character(character) else { return };
-	let Some(held) = record.accessories.iter().find(|a| a.id == accessory) else { return };
-	// Skill-scaled as the holder applies it now; a missile keeps these numbers in flight.
-	let kind = match accessories::scaled_effect_kind(record, definitions, held.definition, effect) {
-		Ok(kind) => kind,
-		Err(e) => {
-			out.summary.errors.push((character, e));
-			return;
-		}
-	};
 	let activation = match kind {
 		EffectKind::Melee { .. } => ActivationKind::Melee,
 		EffectKind::Missile { .. } => ActivationKind::Missile,
@@ -632,7 +640,6 @@ fn activate(
 		accessory,
 		kind: activation,
 	});
-	let definition = held.definition;
 	let recipient = definitions.accessories[definition].effects[effect].recipient;
 	let used = combat::effects::UsedEffect {
 		source: character,
@@ -696,7 +703,7 @@ fn attack_options(world: &World, definitions: &Definitions, character: Character
 }
 
 /// Every embodied living character, for perception (corpses are not seen).
-fn observed_bodies(world: &World) -> Vec<Observed> {
+fn observed_bodies(world: &World, definitions: &Definitions) -> Vec<Observed> {
 	world
 		.bodies
 		.iter()
@@ -707,6 +714,7 @@ fn observed_bodies(world: &World) -> Vec<Observed> {
 				character: character.id,
 				position: Vector3::new(body.pose.x, body.pose.y, body.pose.z),
 				faction: character.faction,
+				hidden: accessories::is_hidden(character, definitions),
 			})
 		})
 		.collect()

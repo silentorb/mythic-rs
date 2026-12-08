@@ -12,6 +12,7 @@ pub mod events;
 use mythic_ai::Intellect;
 use mythic_definitions::damage_types::DamageParts;
 use mythic_definitions::action_categories::ActionCategoryId;
+use mythic_definitions::tags::TagCounts;
 use mythic_factions::FactionId;
 use mythic_ids::{AccessoryId, BodyId, CharacterId, ControllerId, IdCounters, MissileId, PlayerId};
 use mythic_math::Vector3;
@@ -67,6 +68,9 @@ pub struct Character {
 	/// Derived by `mythic_accessories` (passive modifier effects) on every accessory change;
 	/// `stats.effective` is derived from these. Never edited directly.
 	pub modifiers: Vec<Modifier>,
+	/// Tag counts granted by the held accessories (each held instance counts once per tag),
+	/// derived alongside `modifiers` on every accessory change. Never edited directly.
+	pub tags: TagCounts,
 	/// Faction, initially from the definition; `None` is unaligned.
 	pub faction: Option<FactionId>,
 	/// The action category used most recently (presentation: the wielded accessory is

@@ -105,7 +105,7 @@ While dead or a corpse:
 - `Sim::events()`: `SimEvent`s from the last step, including `Affected { source, target, accessory }` when a recipient effect lands.
 - `Sim::missiles()`.
 - `Sim::queries()`.
-- `Sim::player_view(player) -> Option<PlayerView>`: `{ character, health, health_max, stamina, stamina_max, alive, respawn_in, categories[8] { definition, cooldown fraction }, category_count, wielded (definition index) }`. The cooldown fraction is the largest `remaining / cooldown` over the category's active accessory's activated effects ([action categories](action-categories.md#views)).
+- `Sim::player_view(player) -> Option<PlayerView>`: `{ character, health, health_max, stamina, stamina_max, alive, respawn_in, categories[8] { definition, cooldown fraction }, category_count, wielded (definition index), hidden }`. `Sim::is_hidden(character)` tells whether any character holds a [`hidden` status](statuses.md). The cooldown fraction is the largest `remaining / cooldown` over the category's active accessory's activated effects ([action categories](action-categories.md#views)).
 - `Sim::queue_damage(character, amount)`: sourceless, untyped damage at the next step start (automation and debug).
 
 ## Testing

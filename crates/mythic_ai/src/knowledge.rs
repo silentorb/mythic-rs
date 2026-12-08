@@ -9,12 +9,17 @@ use mythic_nav::NavMesh;
 /// Seconds after which an unseen character is forgotten.
 pub const KNOWLEDGE_MAX_AGE: f64 = 10.0;
 
-/// See every other embodied character within sight range and line of sight; refresh
-/// their last-known location; forget the stale.
+/// See every other embodied character within sight range and line of sight, except enemies
+/// that are hidden (a `hidden` status); refresh their last-known location; forget the stale.
+/// Unseen hidden enemies are forgotten like anyone unseen, and an attack on one is dropped
+/// after its lost-target time.
 pub fn perceive(knowledge: &mut Knowledge, ctx: &ThinkContext) {
 	let me = &ctx.me;
 	for other in ctx.others {
 		if other.character == me.character {
+			continue;
+		}
+		if other.hidden && mythic_factions::is_enemy(ctx.factions, me.faction, other.faction) {
 			continue;
 		}
 		if me.position.distance(other.position) > me.profile.sight_range {
@@ -79,6 +84,22 @@ mod tests {
 		ctx.now = KNOWLEDGE_MAX_AGE + 1.0;
 		perceive(&mut k, &ctx);
 		assert!(k.known.is_empty());
+	}
+
+	#[test]
+	fn hidden_enemies_are_not_seen_but_hidden_allies_and_neutrals_are() {
+		let factions = factions();
+		let hidden = |id, faction| crate::Observed {
+			hidden: true,
+			..observed(id, 5.0, 0.0, faction)
+		};
+		// The observer is a monster: player is an enemy, monsters allies, city neutral.
+		let others = [hidden(2, PLAYER), hidden(3, MONSTERS), hidden(4, CITY), observed(5, 6.0, 0.0, PLAYER)];
+		let mut k = Knowledge::default();
+		perceive(&mut k, &context(observer(AiProfile::default()), &others, &factions, None));
+		let mut seen: Vec<u32> = k.known.iter().map(|known| known.character.0).collect();
+		seen.sort();
+		assert_eq!(seen, vec![3, 4, 5]);
 	}
 
 	#[test]

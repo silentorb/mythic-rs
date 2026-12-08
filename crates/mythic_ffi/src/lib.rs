@@ -669,6 +669,8 @@ pub struct MythicPlayerView {
     pub category_count: u32,
     /// Wielded accessory definition index (the last used category's active one); -1 = none.
     pub wielded_definition: i32,
+    /// The character is hidden from enemies (a held `hidden` status).
+    pub hidden: u32,
 }
 
 fn definition_index(d: Option<usize>) -> i32 {
@@ -707,6 +709,7 @@ pub unsafe extern "C" fn mythic_sim_player_view(
         }),
         category_count: view.category_count as u32,
         wielded_definition: definition_index(view.wielded),
+        hidden: u32::from(view.hidden),
     };
     STATUS_OK
 }
@@ -719,6 +722,8 @@ pub struct MythicBodyView {
     pub corpse: u32,
     pub health: f32,
     pub health_max: f32,
+    /// The character is hidden from enemies (a held `hidden` status).
+    pub hidden: u32,
 }
 
 /// A body's character state (automation and debug).
@@ -753,6 +758,7 @@ pub unsafe extern "C" fn mythic_sim_body_view(
             .ok()
             .flatten()
             .unwrap_or(0.0) as f32,
+        hidden: u32::from(sim.is_hidden(character.id)),
     };
     STATUS_OK
 }

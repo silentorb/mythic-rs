@@ -521,3 +521,100 @@ fn relationship_conditions_judge_the_recipient_from_the_user() {
 	assert!(conditions_met(&p, &p, &defs, &only(&[Relation::Itself, Relation::Ally])));
 	assert!(conditions_met(&p, &en, &defs, &[]), "no conditions: anyone");
 }
+
+// ---- Statuses: tags granted by accessories (docs/features/statuses.md) ----
+
+/// Status accessories on the fixture stats:
+/// - `invisible` (tag invisible, hides, ends on use) and `cloak` (also tag invisible)
+/// - `backstab`: +100 armor while invisible; `shy`: +7 armor while not invisible
+/// - `invisibility`: adds `invisible` for 5 s, cooldown 4 paused while invisible
+/// - `poke`: +1 gold, any other use
+fn statuses() -> Definitions {
+	custom(
+		r#"{"accessories": [
+		{"id": "invisible", "tags": ["invisible"], "expires_on_use": true,
+		 "effects": [{"trigger": "passive", "kind": "hidden"}]},
+		{"id": "cloak", "tags": ["invisible"], "on_duplicate": "stack"},
+		{"id": "backstab", "effects": [{"trigger": "passive", "kind": "modifier", "stat": "armor", "op": "add", "amount": 100,
+			"conditions": [{"kind": "tags", "tags": ["invisible"]}]}]},
+		{"id": "shy", "effects": [{"trigger": "passive", "kind": "modifier", "stat": "armor", "op": "add", "amount": 7,
+			"conditions": [{"kind": "tags", "tags": ["invisible"], "mode": "none"}]}]},
+		{"id": "invisibility", "effects": [{"trigger": "primary", "kind": "add_accessory", "accessory": "invisible", "duration": 5,
+			"cooldown": 4, "cooldown_paused_by": ["invisible"]}]},
+		{"id": "poke", "effects": [{"trigger": "primary", "kind": "modify_resource", "resource": "gold", "amount": 1}]}
+	]}"#,
+	)
+}
+
+fn invisible_count(world: &World, defs: &Definitions, id: CharacterId) -> u16 {
+	let tag = mythic_definitions::tags::tag_id(&defs.tags, "invisible").unwrap();
+	world.character(id).unwrap().tags.count(tag)
+}
+
+fn held_id(world: &World, defs: &Definitions, id: CharacterId, accessory: &str) -> AccessoryId {
+	let character = world.character(id).unwrap();
+	character.accessories.iter().find(|a| defs.accessories[a.definition].id == accessory).unwrap().id
+}
+
+fn armor(world: &World, defs: &Definitions, id: CharacterId) -> f64 {
+	let stat = stat_id(&defs.stats, "armor").unwrap();
+	mythic_resourceful::attribute_value(&world.character(id).unwrap().stats, &defs.stats, stat).unwrap()
+}
+
+#[test]
+fn a_tag_lasts_until_the_last_accessory_granting_it_is_removed() {
+	let defs = statuses();
+	let mut world = World::default();
+	let id = create_character(&mut world, &defs, "c").unwrap();
+	add_accessory(&mut world, &defs, id, "invisible", None).unwrap();
+	add_accessory(&mut world, &defs, id, "cloak", None).unwrap();
+	add_accessory(&mut world, &defs, id, "cloak", None).unwrap();
+	assert_eq!(invisible_count(&world, &defs, id), 3);
+	assert!(is_hidden(world.character(id).unwrap(), &defs));
+	let invisible = held_id(&world, &defs, id, "invisible");
+	remove_accessory(&mut world, &defs, id, invisible).unwrap();
+	assert_eq!(invisible_count(&world, &defs, id), 2, "the cloaks still grant it");
+	assert!(!is_hidden(world.character(id).unwrap(), &defs), "only `invisible` hides");
+	for _ in 0..2 {
+		let cloak = held_id(&world, &defs, id, "cloak");
+		remove_accessory(&mut world, &defs, id, cloak).unwrap();
+	}
+	assert_eq!(invisible_count(&world, &defs, id), 0);
+}
+
+#[test]
+fn conditional_modifiers_follow_the_holders_tags() {
+	let defs = statuses();
+	let mut world = World::default();
+	let id = create_character(&mut world, &defs, "c").unwrap();
+	add_accessory(&mut world, &defs, id, "backstab", None).unwrap();
+	add_accessory(&mut world, &defs, id, "shy", None).unwrap();
+	assert_eq!(armor(&world, &defs, id), 7.0, "not invisible: only shy");
+	add_accessory(&mut world, &defs, id, "invisible", Some(1.0)).unwrap();
+	assert_eq!(armor(&world, &defs, id), 100.0, "invisible: backstab on, shy off");
+	// The status expires: the modifiers switch back.
+	assert!(update_all(&mut world, &defs, 1.0).is_empty());
+	assert_eq!(armor(&world, &defs, id), 7.0);
+}
+
+#[test]
+fn a_status_ends_on_another_use_and_pauses_its_cooldown_while_it_lasts() {
+	let defs = statuses();
+	let mut world = World::default();
+	let id = create_character(&mut world, &defs, "c").unwrap();
+	add_accessory(&mut world, &defs, id, "invisibility", None).unwrap();
+	add_accessory(&mut world, &defs, id, "poke", None).unwrap();
+	let invisibility = held_id(&world, &defs, id, "invisibility");
+	let poke = held_id(&world, &defs, id, "poke");
+	assert!(matches!(use_held_accessory(&mut world, &defs, id, invisibility, Action::Primary, true), Ok(UseOutcome::Used { .. })));
+	assert_eq!(invisible_count(&world, &defs, id), 1, "its own adding use does not end it");
+	let cooldown = |w: &World| w.character(id).unwrap().accessories.iter().find(|a| a.id == invisibility).unwrap().cooldowns[0];
+	assert!(update_all(&mut world, &defs, 1.0).is_empty());
+	assert_eq!(cooldown(&world), 4.0, "paused while invisible");
+	// Any other use ends the status; the cooldown then runs.
+	assert!(matches!(use_held_accessory(&mut world, &defs, id, poke, Action::Primary, true), Ok(UseOutcome::Used { .. })));
+	assert_eq!(invisible_count(&world, &defs, id), 0);
+	assert_eq!(resource(&world, &defs, id, "gold"), 1.0);
+	assert!(update_all(&mut world, &defs, 1.0).is_empty());
+	assert_eq!(cooldown(&world), 3.0);
+}

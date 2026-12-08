@@ -10,7 +10,7 @@ Code: `mythic_definitions::accessories` (parsing and validation) and the `mythic
 
 | Record | Fields |
 |--------|--------|
-| `AccessoryDefinition` (data) | `id`, `tags`, `on_duplicate`, `effects[]` |
+| `AccessoryDefinition` (data) | `id`, `tags` (granted to the holder while held; [statuses](statuses.md)), `category`, `expires_on_use`, `on_duplicate`, `effects[]` |
 | `EffectDefinition` (data) | `trigger`, `kind` (with params), `cost[]`, `cooldown`, `skills[]` ([skills](skills.md)) |
 | `Accessory` (on `Character.accessories`) | `id: AccessoryId` (global, never reused), `definition`, `remaining: Option<f64>` (`None` = permanent), `cooldowns[]` (one per effect) |
 
@@ -36,6 +36,7 @@ All numbers are `f64`. Tick effects apply `rate × dt` directly, with **no accum
 | `add_accessory` | `accessory`, `duration` (seconds, > 0; omit for permanent) | `addition`, `removal`, `primary`, `secondary` |
 | `melee` | `damages` (1–4 typed parts `{type, amount > 0}`, [damage types](damage-types.md)), `range` (m, > 0), optional `arc` (degrees, (0, 360]: a horizontal slash) | `primary`, `secondary` |
 | `missile` | `damages` (as for `melee`), `speed` (m/s, > 0), `range` (m, > 0) | `primary`, `secondary` |
+| `hidden` | — (optional `conditions`, tested on the holder) | `passive`: hides the holder from enemies' AI ([statuses](statuses.md)) |
 
 `cost` (`[{resource, amount ≥ 0}]`) and `cooldown` (seconds ≥ 0) are only allowed on `primary`/`secondary` effects. `skills` (optional) names skills whose holder's levels scale the effect's damage, `modify_resource` amount or timed `add_accessory` duration when it applies, on activation and on addition/removal ([skills](skills.md)). It isn't allowed on kinds with nothing to scale. Self kinds always apply to the holder. The attack kinds `melee` and `missile` act on the world: the accessory runtime only checks, pays and starts the cooldown, and the sim dispatches them ([combat](combat.md#attacks)). `EffectKind::attack_range()` gives their reach (AI weapon choice).
 
@@ -80,6 +81,7 @@ The load fails, naming the accessory and effect index, on:
 - non-finite values, a negative cost or cooldown, or a duration ≤ 0
 - a **cycle of `addition`-triggered `add_accessory`**, which would recurse forever. Loops through other triggers are fine: they can't recurse within one add.
 - an unknown `category`, or a `category` on an accessory with no `primary`/`secondary` effect
+- [status](statuses.md) data: empty or repeated `tags`, a `tags` condition or `cooldown_paused_by` naming a tag no accessory grants, `hidden` on a non-passive trigger, `cooldown_paused_by` on a non-activated effect
 - in the `characters` document, an unknown starting accessory
 
 ## Runtime
@@ -137,10 +139,10 @@ Who an effect reaches, and who it may reach. This is a "best of" Marloth Unreal'
 | `raycast` | The first living character along the user's aim within `range` m (walls block it). An AI user's chosen target receives it instead when within `range` (Kotlin's target-or-ray rule; Unreal `targetActor`). | Aim: next step, through a physics `Ray` (`Purpose::Raycast`). Chosen target: at once. |
 | `area` | Every living character whose body is within `range` m of the user's body, the user included (Unreal's distance check, no line of sight) | At once |
 
-**`conditions`** are checked against **every** recipient; Unreal checked them only for `area`. A recipient that fails one is skipped. The condition kind is:
+**`conditions`** are checked against **every** recipient. They're also allowed on passive `modifier` and `hidden` effects, tested on the holder ([statuses](statuses.md)); Unreal checked them only for `area`. A recipient that fails one is skipped. The condition kind is:
 - `relationship`: `"is"` lists `self`, `ally`, `neutral` and/or `enemy`. The relation is judged from the user to the recipient through the factions document. `ally` is the same or an allied faction, not counting the user itself.
 
-Tag conditions (Unreal `UTagCondition`) come with tags.
+- `tags`: the recipient's [status tags](statuses.md) match `all`, `any` or `none` of a list (Unreal `UTagCondition`).
 
 **Runtime:**
 - Using the effect checks and pays exactly as any use does, and the effect is skill-scaled by the **user's** skills.
@@ -183,7 +185,7 @@ Tag conditions (Unreal `UTagCondition`) come with tags.
 ## Not yet
 
 - `projectile` and `inFront` recipients (area missiles, summon placement), homing missiles.
-- Condition kinds beyond `relationship`, and tags as gameplay state (`UAddTags`, `UTagCondition`).
+- Condition kinds beyond `relationship` and `tags` (e.g. Unreal's `UIsMovingCondition`).
 - `population` triggers, montages/animation-timed hits, third-person attachment visuals, and AI using non-attack abilities (such as dash).
 
 ## Testing

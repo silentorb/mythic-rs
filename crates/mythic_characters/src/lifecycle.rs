@@ -46,6 +46,7 @@ pub fn create_character(
 		stats,
 		accessories: Vec::new(),
 		modifiers: Vec::new(),
+		tags: Default::default(),
 		faction: definition.faction,
 		last_used_category: None,
 		life: Life::Alive,

@@ -179,6 +179,8 @@ pub struct Observed {
 	pub character: CharacterId,
 	pub position: Vector3,
 	pub faction: Option<FactionId>,
+	/// Hidden from enemies (a held `hidden` status): enemy minds do not perceive it.
+	pub hidden: bool,
 }
 
 /// Everything one think reads. Built by the sim; the AI never reads `World` directly.
@@ -246,6 +248,7 @@ pub(crate) mod test_support {
 			character: CharacterId(id),
 			position: Vector3::new(x, y, 0.0),
 			faction,
+			hidden: false,
 		}
 	}
 

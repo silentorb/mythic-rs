@@ -28,6 +28,9 @@ pub struct DamageTypeDefinition {
 	/// Attributes that resist this type, each a percent reduction (negative = vulnerability,
 	/// capped at 100 = immune); several multiply.
 	pub resisted_by: Vec<StatId>,
+	/// Attributes of the **attacker** that amplify this type, each a percent increase
+	/// (several multiply), applied when the attack fires: the mirror of `resisted_by`.
+	pub amplified_by: Vec<StatId>,
 }
 
 pub fn damage_type_id(types: &[DamageTypeDefinition], id: &str) -> Option<DamageTypeId> {
@@ -95,6 +98,14 @@ impl DamageParts {
 		self
 	}
 
+	/// Each part's amount multiplied by `factor(part)` (e.g. per-type amplification).
+	pub fn scaled_each(mut self, factor: impl Fn(&DamagePart) -> f64) -> Self {
+		for part in &mut self.parts[..usize::from(self.len)] {
+			part.amount *= factor(part);
+		}
+		self
+	}
+
 	/// Sum of the parts before resistances.
 	pub fn total(&self) -> f64 {
 		self.iter().map(|p| p.amount).sum()
@@ -115,6 +126,8 @@ struct RawDamageType {
 	id: String,
 	#[serde(default)]
 	resisted_by: Vec<String>,
+	#[serde(default)]
+	amplified_by: Vec<String>,
 	#[allow(dead_code)]
 	description: Option<String>,
 }
@@ -124,6 +137,23 @@ fn error(message: impl Into<String>) -> DefinitionError {
 		document: DAMAGE_TYPES_DOCUMENT.to_string(),
 		message: message.into(),
 	}
+}
+
+/// A damage type's attribute list (`resisted_by` / `amplified_by`): known attributes, each once.
+fn attributes(registry: &StatRegistry, type_id: &str, field: &str, keys: &[String]) -> Result<Vec<StatId>, DefinitionError> {
+	let mut list = Vec::with_capacity(keys.len());
+	for key in keys {
+		let id = stat_id(registry, key)
+			.ok_or_else(|| error(format!("damage type '{type_id}' {field} names unknown stat '{key}'")))?;
+		if matches!(registry.definitions[id.index()].kind, StatKind::Resource { .. }) {
+			return Err(error(format!("damage type '{type_id}': '{key}' is not an attribute")));
+		}
+		if list.contains(&id) {
+			return Err(error(format!("damage type '{type_id}' lists '{key}' more than once")));
+		}
+		list.push(id);
+	}
+	Ok(list)
 }
 
 pub fn parse_damage_types(bytes: &[u8], registry: &StatRegistry) -> Result<Vec<DamageTypeDefinition>, DefinitionError> {
@@ -139,21 +169,12 @@ pub fn parse_damage_types(bytes: &[u8], registry: &StatRegistry) -> Result<Vec<D
 		if types.iter().any(|t| t.id == raw_type.id) {
 			return Err(error(format!("duplicate damage type '{}'", raw_type.id)));
 		}
-		let mut resisted_by = Vec::with_capacity(raw_type.resisted_by.len());
-		for key in &raw_type.resisted_by {
-			let id = stat_id(registry, key)
-				.ok_or_else(|| error(format!("damage type '{}' names unknown stat '{key}'", raw_type.id)))?;
-			if matches!(registry.definitions[id.index()].kind, StatKind::Resource { .. }) {
-				return Err(error(format!("damage type '{}': '{key}' is not an attribute", raw_type.id)));
-			}
-			if resisted_by.contains(&id) {
-				return Err(error(format!("damage type '{}' lists '{key}' more than once", raw_type.id)));
-			}
-			resisted_by.push(id);
-		}
+		let resisted_by = attributes(registry, &raw_type.id, "resisted_by", &raw_type.resisted_by)?;
+		let amplified_by = attributes(registry, &raw_type.id, "amplified_by", &raw_type.amplified_by)?;
 		types.push(DamageTypeDefinition {
 			id: raw_type.id,
 			resisted_by,
+			amplified_by,
 		});
 	}
 	Ok(types)

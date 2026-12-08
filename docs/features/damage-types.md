@@ -23,6 +23,7 @@ Code:
 
 - **`id`**: unique. `DamageTypeId` is the type's position in this list.
 - **`resisted_by`** (optional, default none): attribute keys from the `stats` document, each listed at most once.
+- **`amplified_by`** (optional, default none): attributes of the **attacker**, each a percent increase on that type's parts (several multiply), applied when the attack fires, after skill scaling. It mirrors `resisted_by`, and conditional modifiers on these attributes give status-dependent bonuses such as backstab ([statuses](statuses.md)).
 
 The document is required. It loads right after `stats` (the attributes it names must exist) and before `accessories` (attacks name its types).
 

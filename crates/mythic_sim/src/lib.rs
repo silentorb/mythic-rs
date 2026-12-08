@@ -26,7 +26,7 @@ pub use sim::{
 };
 
 /// Library / protocol version string for smoke tests and FFI.
-pub const VERSION: &str = "0.10.0";
+pub const VERSION: &str = "0.11.0";
 
 #[cfg(test)]
 mod tests {
