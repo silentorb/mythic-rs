@@ -4,6 +4,7 @@
 
 use mythic_accessories::*;
 use mythic_definitions::accessories::*;
+use mythic_definitions::action_categories::ActionCategoryId;
 use mythic_definitions::Definitions;
 use mythic_ids::{AccessoryId, CharacterId};
 use mythic_world::error::SimError;
@@ -15,6 +16,11 @@ use mythic_characters::locomotion::LocomotionParams;
 use mythic_resourceful::{resource_value, stat_id};
 
 const EPS: f64 = 1e-9;
+
+/// The fixture's action categories, in declaration order.
+const MELEE: ActionCategoryId = ActionCategoryId(0);
+const RANGED: ActionCategoryId = ActionCategoryId(1);
+const MOBILITY: ActionCategoryId = ActionCategoryId(2);
 
 fn setup(definition: &str) -> (World, Definitions, CharacterId) {
 	let defs = shipped_definitions();
@@ -57,6 +63,10 @@ fn custom(accessories: &str) -> Definitions {
 			bytes: include_bytes!("../../mythic_definitions/fixtures/marloth/skills.json"),
 		},
 		DataDocument {
+			name: "action_categories",
+			bytes: br#"{"action_categories": [{"id": "use"}]}"#,
+		},
+		DataDocument {
 			name: "accessories",
 			bytes: accessories.as_bytes(),
 		},
@@ -82,80 +92,117 @@ fn starting_accessories_and_wanderer_trait() {
 	assert_eq!(walk_speed(&world, &defs, wanderer), 3.0);
 }
 
-/// Equip the player's `dash` (quick slot 3).
-fn equip_dash(world: &mut World, id: CharacterId) {
-	let character = world.character_mut(id).unwrap();
-	assert!(matches!(select_slot(character, 2), SlotOutcome::Equipped(_)));
-}
-
 fn dash_cooldown(world: &World, defs: &Definitions, id: CharacterId) -> f64 {
 	let character = world.character(id).unwrap();
 	let dash = character.accessories.iter().find(|a| defs.accessories[a.definition].id == "dash").unwrap();
 	dash.cooldowns[0]
 }
 
-#[test]
-fn slots_are_filled_in_order_and_slot_one_is_equipped() {
-	let (world, defs, id) = setup("player");
+/// Definition id of `character`'s active accessory in `category`.
+fn active(world: &World, defs: &Definitions, id: CharacterId, category: ActionCategoryId) -> Option<String> {
 	let character = world.character(id).unwrap();
-	let slot_ids: Vec<Option<String>> = character
-		.slots
-		.iter()
-		.map(|s| {
-			s.map(|a| {
-				let held = character.accessories.iter().find(|h| h.id == a).unwrap();
-				defs.accessories[held.definition].id.clone()
-			})
-		})
-		.collect();
-	assert_eq!(
-		slot_ids,
-		vec![Some("sword".to_string()), Some("missile_wand".to_string()), Some("dash".to_string()), None]
-	);
-	assert_eq!(character.equipped, character.slots[0]);
+	active_in_category(character, defs, category).map(|i| defs.accessories[character.accessories[i].definition].id.clone())
+}
+
+fn wielded_id(world: &World, defs: &Definitions, id: CharacterId) -> Option<String> {
+	let character = world.character(id).unwrap();
+	wielded(character, defs).map(|i| defs.accessories[character.accessories[i].definition].id.clone())
 }
 
 #[test]
-fn selecting_slots_changes_what_primary_uses() {
+fn each_category_has_its_first_held_accessory_active() {
+	let (world, defs, id) = setup("player");
+	assert_eq!(active(&world, &defs, id, MELEE).as_deref(), Some("sword"));
+	assert_eq!(active(&world, &defs, id, RANGED).as_deref(), Some("missile_wand"));
+	assert_eq!(active(&world, &defs, id, MOBILITY).as_deref(), Some("dash"));
+	assert_eq!(active(&world, &defs, id, ActionCategoryId(5)), None);
+	// Before any use the first category's accessory is wielded.
+	assert_eq!(wielded_id(&world, &defs, id).as_deref(), Some("sword"));
+}
+
+#[test]
+fn each_category_button_uses_its_own_accessory() {
 	let (mut world, defs, id) = setup("player");
-	let character = world.character_mut(id).unwrap();
-	assert_eq!(select_slot(character, 3), SlotOutcome::Empty);
-	assert_eq!(select_slot(character, 9), SlotOutcome::Empty);
-	assert_eq!(character.equipped, character.slots[0], "empty slots change nothing");
 	// The sword has no secondary effect.
-	assert_eq!(use_ability(&mut world, &defs, id, Action::Secondary, true), Ok(UseOutcome::NothingToUse));
-	equip_dash(&mut world, id);
-	assert!(matches!(use_ability(&mut world, &defs, id, Action::Primary, true), Ok(UseOutcome::Used { .. })));
+	assert_eq!(
+		use_category_ability(&mut world, &defs, id, MELEE, Action::Secondary, true),
+		Ok(UseOutcome::NothingToUse)
+	);
+	assert!(matches!(
+		use_category_ability(&mut world, &defs, id, MOBILITY, Action::Primary, true),
+		Ok(UseOutcome::Used { .. })
+	));
 	assert_eq!(walk_speed(&world, &defs, id), 7.5);
+	// The last used category is what the player wields.
+	assert_eq!(world.character(id).unwrap().last_used_category, Some(MOBILITY));
+	assert_eq!(wielded_id(&world, &defs, id).as_deref(), Some("dash"));
+	use_category_ability(&mut world, &defs, id, RANGED, Action::Primary, true).unwrap();
+	assert_eq!(wielded_id(&world, &defs, id).as_deref(), Some("missile_wand"));
+	// A category with nothing held uses nothing and is not marked used.
+	assert_eq!(
+		use_category_ability(&mut world, &defs, id, ActionCategoryId(5), Action::Primary, true),
+		Ok(UseOutcome::NothingToUse)
+	);
+	assert_eq!(world.character(id).unwrap().last_used_category, Some(RANGED));
 }
 
 #[test]
-fn ai_equips_its_first_activatable_accessory_and_can_switch() {
+fn ai_uses_any_held_accessory_directly() {
 	let (mut world, defs, id) = setup("spitter");
-	let held_def = |w: &World, a: Option<AccessoryId>| {
-		let c = w.character(id).unwrap();
-		c.accessories.iter().find(|h| Some(h.id) == a).map(|h| defs.accessories[h.definition].id.clone())
-	};
-	let equipped = world.character(id).unwrap().equipped;
-	assert_eq!(held_def(&world, equipped), Some("spit".to_string()));
 	let claws = world.character(id).unwrap().accessories[2].id;
 	let plodding = world.character(id).unwrap().accessories[0].id;
-	let character = world.character_mut(id).unwrap();
-	assert_eq!(equip(character, &defs, plodding), Err(SimError::NotActivatable));
-	assert_eq!(equip(character, &defs, AccessoryId(999)), Err(SimError::UnknownAccessory));
-	equip(character, &defs, claws).unwrap();
-	assert_eq!(held_def(&world, world.character(id).unwrap().equipped), Some("claws".to_string()));
+	assert!(matches!(
+		use_held_accessory(&mut world, &defs, id, claws, Action::Primary, true),
+		Ok(UseOutcome::Used { .. })
+	));
+	assert_eq!(
+		use_held_accessory(&mut world, &defs, id, plodding, Action::Primary, true),
+		Ok(UseOutcome::NothingToUse)
+	);
+	assert_eq!(
+		use_held_accessory(&mut world, &defs, id, AccessoryId(999), Action::Primary, true),
+		Err(SimError::UnknownAccessory)
+	);
+	// AI use does not change what a player would wield.
+	assert_eq!(world.character(id).unwrap().last_used_category, None);
 }
 
 #[test]
-fn removing_the_equipped_accessory_clears_it_and_its_slot() {
+fn removing_the_active_accessory_falls_back_to_the_next_held() {
 	let (mut world, defs, id) = setup("player");
-	let sword = world.character(id).unwrap().slots[0].unwrap();
+	add_accessory(&mut world, &defs, id, "claws", None).unwrap();
+	assert_eq!(active(&world, &defs, id, MELEE).as_deref(), Some("sword"));
+	let sword = world.character(id).unwrap().accessories[1].id;
 	remove_accessory(&mut world, &defs, id, sword).unwrap();
-	let character = world.character(id).unwrap();
-	assert_eq!(character.equipped, None);
-	assert_eq!(character.slots[0], None);
-	assert_eq!(use_ability(&mut world, &defs, id, Action::Primary, true), Ok(UseOutcome::NothingToUse));
+	assert_eq!(active(&world, &defs, id, MELEE).as_deref(), Some("claws"));
+	let claws = world.character(id).unwrap().accessories.last().unwrap().id;
+	remove_accessory(&mut world, &defs, id, claws).unwrap();
+	assert_eq!(
+		use_category_ability(&mut world, &defs, id, MELEE, Action::Primary, true),
+		Ok(UseOutcome::NothingToUse)
+	);
+	// With melee empty, the first category with an accessory is wielded.
+	assert_eq!(wielded_id(&world, &defs, id).as_deref(), Some("missile_wand"));
+}
+
+#[test]
+fn uncategorised_accessories_are_not_player_usable() {
+	let defs = custom(
+		r#"{"accessories": [{"id": "tool", "effects": [{"trigger": "primary", "kind": "modify_resource", "resource": "gold", "amount": 1}]}]}"#,
+	);
+	let mut world = World::default();
+	let id = create_character(&mut world, &defs, "c").unwrap();
+	add_accessory(&mut world, &defs, id, "tool", None).unwrap();
+	assert_eq!(
+		use_category_ability(&mut world, &defs, id, ActionCategoryId(0), Action::Primary, true),
+		Ok(UseOutcome::NothingToUse)
+	);
+	assert_eq!(wielded(world.character(id).unwrap(), &defs), None);
+	let tool = world.character(id).unwrap().accessories[0].id;
+	assert!(matches!(
+		use_held_accessory(&mut world, &defs, id, tool, Action::Primary, true),
+		Ok(UseOutcome::Used { .. })
+	));
 }
 
 #[test]
@@ -164,7 +211,7 @@ fn the_dead_cannot_use_or_regenerate() {
 	let stamina = stat_id(&defs.stats, "stamina").unwrap();
 	mythic_resourceful::set_resource(&mut world.characters[0].stats, &defs.stats, stamina, 50.0).unwrap();
 	world.characters[0].life = mythic_world::Life::Dead { respawn_in: None };
-	let outcome = use_ability(&mut world, &defs, id, Action::Primary, true).unwrap();
+	let outcome = use_category_ability(&mut world, &defs, id, MELEE, Action::Primary, true).unwrap();
 	assert_eq!(outcome, UseOutcome::Unmet(Unmet::DEAD));
 	update_all(&mut world, &defs, 1.0);
 	assert_eq!(resource(&world, &defs, id, "stamina"), 50.0);
@@ -282,8 +329,7 @@ fn bodiless_characters_still_tick() {
 #[test]
 fn dash_pays_cools_down_and_hastes() {
 	let (mut world, defs, id) = setup("player");
-	equip_dash(&mut world, id);
-	let outcome = use_ability(&mut world, &defs, id, Action::Primary, true).unwrap();
+	let outcome = use_category_ability(&mut world, &defs, id, MOBILITY, Action::Primary, true).unwrap();
 	assert!(matches!(outcome, UseOutcome::Used { effect: 0, .. }), "{outcome:?}");
 	assert_eq!(resource(&world, &defs, id, "stamina"), 70.0);
 	assert_eq!(walk_speed(&world, &defs, id), 7.5);
@@ -291,7 +337,7 @@ fn dash_pays_cools_down_and_hastes() {
 
 	let before = world.character(id).unwrap().clone();
 	assert_eq!(
-		use_ability(&mut world, &defs, id, Action::Primary, true),
+		use_category_ability(&mut world, &defs, id, MOBILITY, Action::Primary, true),
 		Ok(UseOutcome::Unmet(Unmet::COOLDOWN))
 	);
 	assert_eq!(world.character(id).unwrap(), &before);
@@ -301,7 +347,7 @@ fn dash_pays_cools_down_and_hastes() {
 	assert_eq!(walk_speed(&world, &defs, id), 5.0);
 	update_all(&mut world, &defs, 2.0);
 	assert!(matches!(
-		use_ability(&mut world, &defs, id, Action::Primary, true),
+		use_category_ability(&mut world, &defs, id, MOBILITY, Action::Primary, true),
 		Ok(UseOutcome::Used { .. })
 	));
 }
@@ -309,24 +355,23 @@ fn dash_pays_cools_down_and_hastes() {
 #[test]
 fn unmet_conditions_are_reported_together() {
 	let (mut world, defs, id) = setup("player");
-	equip_dash(&mut world, id);
 	let stamina = stat_id(&defs.stats, "stamina").unwrap();
 	mythic_resourceful::set_resource(&mut world.characters[0].stats, &defs.stats, stamina, 10.0).unwrap();
 	assert_eq!(
-		use_ability(&mut world, &defs, id, Action::Primary, true),
+		use_category_ability(&mut world, &defs, id, MOBILITY, Action::Primary, true),
 		Ok(UseOutcome::Unmet(Unmet::COST))
 	);
-	let outcome = use_ability(&mut world, &defs, id, Action::Primary, false).unwrap();
+	let outcome = use_category_ability(&mut world, &defs, id, MOBILITY, Action::Primary, false).unwrap();
 	let UseOutcome::Unmet(unmet) = outcome else { panic!("{outcome:?}") };
 	assert!(unmet.contains(Unmet::COST) && unmet.contains(Unmet::NO_BODY));
 	assert!(!unmet.contains(Unmet::COOLDOWN));
 	assert_eq!(resource(&world, &defs, id, "stamina"), 10.0);
 	assert_eq!(
-		use_ability(&mut world, &defs, id, Action::Secondary, true),
+		use_category_ability(&mut world, &defs, id, MOBILITY, Action::Secondary, true),
 		Ok(UseOutcome::NothingToUse)
 	);
 	assert_eq!(
-		use_ability(&mut world, &defs, CharacterId(99), Action::Primary, true),
+		use_category_ability(&mut world, &defs, CharacterId(99), MOBILITY, Action::Primary, true),
 		Err(SimError::UnknownCharacter)
 	);
 }
@@ -358,10 +403,14 @@ fn skilled() -> Definitions {
 				"scaling": {"base_percent": 70, "percent_per_level": 30, "combine": "mean_plus_lowest"}}"#,
 		},
 		DataDocument {
+			name: "action_categories",
+			bytes: br#"{"action_categories": [{"id": "drink"}, {"id": "pray"}]}"#,
+		},
+		DataDocument {
 			name: "accessories",
 			bytes: br#"{"accessories": [
-				{"id": "tonic", "effects": [{"trigger": "primary", "kind": "modify_resource", "resource": "gold", "amount": 10, "skills": ["melee"]}]},
-				{"id": "blessing", "effects": [{"trigger": "primary", "kind": "add_accessory", "accessory": "glow", "duration": 2, "skills": ["melee"]}]},
+				{"id": "tonic", "category": "drink", "effects": [{"trigger": "primary", "kind": "modify_resource", "resource": "gold", "amount": 10, "skills": ["melee"]}]},
+				{"id": "blessing", "category": "pray", "effects": [{"trigger": "primary", "kind": "add_accessory", "accessory": "glow", "duration": 2, "skills": ["melee"]}]},
 				{"id": "glow", "effects": [{"trigger": "passive", "kind": "modifier", "stat": "armor", "op": "add", "amount": 1}]},
 				{"id": "windfall", "effects": [{"trigger": "addition", "kind": "modify_resource", "resource": "gold", "amount": 10, "skills": ["melee", "magic"]}]},
 				{"id": "amulet", "effects": [{"trigger": "passive", "kind": "modifier", "stat": "melee", "op": "add", "amount": 1}]}
@@ -374,8 +423,8 @@ fn skilled() -> Definitions {
 		DataDocument {
 			name: "characters",
 			bytes: br#"{"characters": [
-				{"id": "adept", "stats": {"melee": 2}, "slots": ["tonic", "blessing"]},
-				{"id": "cursed", "stats": {"melee": -3}, "slots": ["blessing"]}
+				{"id": "adept", "stats": {"melee": 2}, "accessories": ["tonic", "blessing"]},
+				{"id": "cursed", "stats": {"melee": -3}, "accessories": ["blessing"]}
 			]}"#,
 		},
 	])
@@ -413,20 +462,23 @@ fn skill_multiplier_follows_the_data_rule() {
 
 #[test]
 fn skills_scale_resource_amounts_and_durations_on_use() {
+	let (drink, pray) = (ActionCategoryId(0), ActionCategoryId(1));
 	let defs = skilled();
 	let mut world = World::default();
 	let id = create_character(&mut world, &defs, "adept").unwrap();
-	// tonic (slot 1): 10 gold × 1.3.
-	assert!(matches!(use_ability(&mut world, &defs, id, Action::Primary, true), Ok(UseOutcome::Used { .. })));
+	let use_it = |world: &mut World, category| {
+		let outcome = use_category_ability(world, &defs, id, category, Action::Primary, true);
+		assert!(matches!(outcome, Ok(UseOutcome::Used { .. })), "{outcome:?}");
+	};
+	// tonic (drink): 10 gold × 1.3.
+	use_it(&mut world, drink);
 	assert!((resource(&world, &defs, id, "gold") - 13.0).abs() < 1e-9);
-	// blessing (slot 2): glow for 2 s × 1.3.
-	assert!(matches!(select_slot(world.character_mut(id).unwrap(), 1), SlotOutcome::Equipped(_)));
-	use_ability(&mut world, &defs, id, Action::Primary, true).unwrap();
+	// blessing (pray): glow for 2 s × 1.3.
+	use_it(&mut world, pray);
 	assert!((remaining(&world, &defs, id, "glow").unwrap() - 2.6).abs() < 1e-9);
 	// An accessory raising the skill raises the multiplier: melee 3 → 160%.
 	add_accessory(&mut world, &defs, id, "amulet", None).unwrap();
-	assert!(matches!(select_slot(world.character_mut(id).unwrap(), 0), SlotOutcome::Equipped(_)));
-	use_ability(&mut world, &defs, id, Action::Primary, true).unwrap();
+	use_it(&mut world, drink);
 	assert!((resource(&world, &defs, id, "gold") - 29.0).abs() < 1e-9);
 	// Addition effects scale too: melee 3, magic 0 → (3 + 0 + 0) / 2 = 1.5 → 115%.
 	add_accessory(&mut world, &defs, id, "windfall", None).unwrap();
@@ -439,6 +491,7 @@ fn a_duration_scaled_to_nothing_adds_nothing() {
 	let mut world = World::default();
 	// melee −3: 70 − 90 = −20% → floored to ×0.
 	let id = create_character(&mut world, &defs, "cursed").unwrap();
-	assert!(matches!(use_ability(&mut world, &defs, id, Action::Primary, true), Ok(UseOutcome::Used { .. })));
+	let outcome = use_category_ability(&mut world, &defs, id, ActionCategoryId(1), Action::Primary, true);
+	assert!(matches!(outcome, Ok(UseOutcome::Used { .. })), "{outcome:?}");
 	assert_eq!(held(&world, &defs, id), vec!["blessing"]);
 }

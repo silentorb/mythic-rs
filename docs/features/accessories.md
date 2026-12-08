@@ -26,7 +26,7 @@ All numbers are `f64`. Tick effects apply `rate × dt` directly, with **no accum
 | `tick` | Every sim step, scaled by `dt` |
 | `addition` | Once, right after the accessory is added (after stats re-derive, so a max raised by the same accessory already applies) |
 | `removal` | Once, right after removal or expiry (after stats re-derive) |
-| `primary` / `secondary` | When the holder uses that action |
+| `primary` / `secondary` | When the holder uses that action: a player through the accessory's [action category](action-categories.md) buttons, AI directly |
 
 | Kind | Params | Allowed triggers |
 |------|--------|------------------|
@@ -63,7 +63,7 @@ All numbers are `f64`. Tick effects apply `rate × dt` directly, with **no accum
 ] }
 ```
 
-Starting accessories are listed per character in the `characters` document (`"accessories": [...]`) and are added permanently by `create_character`, followed by the optional `"slots"` ([slots](#slots-and-equipping)).
+Starting accessories are listed per character in the `characters` document (`"accessories": [...]`) and are added permanently by `create_character`. An activatable accessory names the [action category](action-categories.md) whose buttons use it (`"category": "ranged"`).
 
 ### Validation (all-or-nothing, document `accessories`)
 
@@ -79,7 +79,8 @@ The load fails, naming the accessory and effect index, on:
 - cost or cooldown on a non-activated trigger
 - non-finite values, a negative cost or cooldown, or a duration ≤ 0
 - a **cycle of `addition`-triggered `add_accessory`**, which would recurse forever. Loops through other triggers are fine: they can't recurse within one add.
-- in the `characters` document, an unknown starting accessory; more than 4 `slots`, or a slot accessory that is unknown or has no `primary`/`secondary` effect
+- an unknown `category`, or a `category` on an accessory with no `primary`/`secondary` effect
+- in the `characters` document, an unknown starting accessory
 
 ## Runtime
 
@@ -90,10 +91,10 @@ All of these are free functions returning explicit `Result`s.
 | `add_accessory(world, defs, character, id, duration)` | Applies the duplicate policy, otherwise pushes the accessory, re-derives, and applies `addition` effects. Errors: `UnknownAccessoryDefinition`, `InvalidDuration`. |
 | `remove_accessory(world, defs, character, accessory)` | Removes it, re-derives, and applies `removal` effects. Error: `UnknownAccessory`. |
 | `update_all(world, defs, dt)` | For **every character, with or without a body**: count down `remaining`, remove the expired (with their removal effects), count down cooldowns (floored at 0), and apply `resource_rate × dt` (clamped). Returns per-character failures. |
-| `use_ability(world, defs, character, action, has_body)` | Uses the **equipped** accessory's first effect with the action's trigger (Unreal `findEffectByTrigger` on the wielded accessory). Checks life, body, cooldown and cost **together**, then pays, starts the cooldown, and applies a self effect, skill-scaled (attack kinds are dispatched by the sim, skill-scaled through `scaled_effect_kind`). Nothing equipped, or no such effect: `NothingToUse`. |
-| `select_slot(character, slot)` | Equips quick slot `slot` (0-based). `SlotOutcome::Equipped(id)`, or `Empty` (empty or out of range: nothing changes). |
-| `equip(character, defs, accessory)` | Equips any held activatable accessory (AI). Errors: `UnknownAccessory`, `NotActivatable`. |
-| `default_equipped(character, defs)` | First slotted accessory, else the first held activatable one (Unreal `initializeCharacterAccessories`). |
+| `use_accessory(character, defs, next_id, index, action, has_body)` | Uses held accessory `index`'s first effect with the action's trigger (Unreal `findEffectByTrigger`). Checks life, body, cooldown and cost **together**, then pays, starts the cooldown, and applies a self effect, skill-scaled (attack kinds are dispatched by the sim, skill-scaled through `scaled_effect_kind`). No such effect: `NothingToUse`. |
+| `use_category` / `use_category_ability(world, …, category, action, has_body)` | A player's category button: `use_accessory` on the category's active accessory (the first held in it), and marks the category last used. None held: `NothingToUse` ([action categories](action-categories.md)). |
+| `use_held_accessory(world, defs, character, accessory, action, has_body)` | `use_accessory` on a held accessory by id, whatever its category (AI). Error: `UnknownAccessory`. |
+| `active_in_category(character, defs, category)` / `wielded(character, defs)` | The category's active accessory; the wielded one (last used category, else the first with one). |
 
 `UseOutcome`:
 - `Used { accessory, effect }`
@@ -102,12 +103,9 @@ All of these are free functions returning explicit `Result`s.
 
 `update_character` skips tick effects while the character is dead (durations and cooldowns still count down).
 
-## Slots and equipping
+## Categories and use
 
-- `Character.slots: [Option<AccessoryId>; 4]` (player quick slots) and `Character.equipped: Option<AccessoryId>` (the wielded accessory).
-- `create_character` adds the definition's `slots` accessories permanently, in order, after the starting accessories, and assigns them to slots 1.. (an `extend` duplicate reuses the existing instance). Then `equipped = default_equipped`.
-- Removing an accessory clears any slot holding it, and `equipped` if it was equipped.
-- Players select slots with `PlayerInput.select_slot` (applied before activations, ignored while dead). AI equips through `ActionRequest`s ([AI](ai.md#combat)).
+Players use accessories through [action categories](action-categories.md). Each category's buttons use its active accessory: the first held in that category. Nothing is selected or equipped, so removing an accessory needs no bookkeeping. `Character.last_used_category` records what the player wields. AI uses the accessory its `ActionRequest` names directly ([AI](ai.md#combat)).
 
 ### In the sim step
 
@@ -115,8 +113,9 @@ Each step (see [world and characters](world-and-characters.md#step-pipeline-once
 
 1. Apply body reports (after last step's hits, see [combat](combat.md#step-order)).
 2. Update accessories for every character (`update_all`).
-3. **Slot selects, then activations:**
-   - For each `PlayerInput` with `use_primary`/`use_secondary` set (pressed or held; a held use simply retries each step and fires when the cooldown ends), the acting character is the one embodied by the body the player's controller possesses.
+3. **Activations:**
+   - For each `PlayerInput`, each category whose bit is set in `use_primary` or `use_secondary` uses its active accessory, in category order, primary before secondary. A button pressed or held simply retries each step, so it fires when the cooldown ends.
+   - The acting character is the one embodied by the body the player's controller possesses.
    - If the controller has no body, the player's assigned character acts instead, with `NO_BODY`.
 4. Intents and locomotion, using the freshly derived stats, so `dash` speeds the body up on the same step.
 
@@ -154,10 +153,8 @@ Unit tests:
   - expiry re-derives stats
   - `resource_rate × dt` with no carry-over
   - bodiless characters still tick
-  - dash (equipped from slot 3) pays, cools down and hastes
+  - dash (the mobility category) pays, cools down and hastes
   - unmet conditions are reported together; the dead cannot use or regenerate
-  - slots fill in order with slot 1 equipped; selecting slots changes what primary uses, empty slots change nothing
-  - AI equips its first activatable accessory and can switch; `equip` rejects non-activatable and unknown accessories
-  - removing the equipped accessory clears it and its slot
-- `definitions`: melee/missile parameter validation, including typed `damages`; slot validation
-- `sim`: a primary use (dash selected) hastes the body on the same step and expires after 3 s; use without a body reports `NO_BODY`.
+  - categories: see [action categories](action-categories.md#testing)
+- `definitions`: melee/missile parameter validation, including typed `damages`; category validation
+- `sim`: a primary mobility use (dash) hastes the body on the same step and expires after 3 s; use without a body reports `NO_BODY`.

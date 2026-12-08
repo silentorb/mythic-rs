@@ -5,6 +5,7 @@
 //! See docs/features/accessories.md.
 
 use crate::damage_types::{damage_type_id, DamagePart, DamageParts, DamageTypeDefinition, MAX_DAMAGE_PARTS};
+use crate::action_categories::{action_category_id, ActionCategoryDefinition, ActionCategoryId};
 use crate::skills::SkillsDefinition;
 use mythic_data::DefinitionError;
 use mythic_resourceful::{stat_id, Cost, ModifierOp, StatId, StatKind, StatRegistry};
@@ -90,6 +91,9 @@ pub enum OnDuplicate {
 pub struct AccessoryDefinition {
 	pub id: String,
 	pub tags: Vec<String>,
+	/// The action category whose buttons use it (players); `None`: players can't use it
+	/// (AI can still use its attacks). Only on activatable accessories.
+	pub category: Option<ActionCategoryId>,
 	pub on_duplicate: OnDuplicate,
 	pub effects: Vec<EffectDefinition>,
 }
@@ -119,6 +123,7 @@ struct RawAccessory {
 	id: String,
 	#[serde(default)]
 	tags: Vec<String>,
+	category: Option<String>,
 	on_duplicate: Option<String>,
 	#[serde(default)]
 	effects: Vec<RawEffect>,
@@ -494,6 +499,7 @@ pub fn parse_accessories(
 	registry: &StatRegistry,
 	types: &[DamageTypeDefinition],
 	skills: &SkillsDefinition,
+	categories: &[ActionCategoryDefinition],
 ) -> Result<Vec<AccessoryDefinition>, DefinitionError> {
 	let raw: RawDocument = serde_json::from_slice(bytes).map_err(|e| error(e.to_string()))?;
 	let ids: Vec<String> = raw.accessories.iter().map(|a| a.id.clone()).collect();
@@ -533,9 +539,25 @@ pub fn parse_accessories(
 				)
 			})
 			.collect::<Result<Vec<_>, _>>()?;
+		let category = match &accessory.category {
+			None => None,
+			Some(name) => {
+				let id = action_category_id(categories, name).ok_or_else(|| {
+					error(format!("accessory '{}': unknown action category '{name}'", accessory.id))
+				})?;
+				if !effects.iter().any(|e| e.trigger.is_activated()) {
+					return Err(error(format!(
+						"accessory '{}' has a category but nothing to activate (no primary/secondary effect)",
+						accessory.id
+					)));
+				}
+				Some(id)
+			}
+		};
 		accessories.push(AccessoryDefinition {
 			id: accessory.id.clone(),
 			tags: accessory.tags.clone(),
+			category,
 			on_duplicate,
 			effects,
 		});

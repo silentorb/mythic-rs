@@ -11,7 +11,7 @@ Related: [world and characters](world-and-characters.md) (records), [locomotion]
 | Generic machinery | `mythic_resourceful` (port of Unreal Mythic *Resourceful*) | Registry, `StatBlock`, modifier fold, clamping, resource changes, payment. No serde, no stat names. See [overview](../overview.md). |
 | Definitions | `mythic_definitions` | JSON schema, character definitions, core stats, loading. |
 | Character operations | `mythic_characters`: `stat_ops`, `locomotion` | Character-level operations, locomotion params. |
-| Data | The host's data documents (`stats`, `damage_types`, `skills`, `accessories`, `factions`, `characters`) | The actual stats, damage types ([damage types](damage-types.md)), skills ([skills](skills.md)), accessories ([accessories](accessories.md)) and characters. |
+| Data | The host's data documents (`stats`, `damage_types`, `skills`, `action_categories`, `accessories`, `factions`, `characters`) | The actual stats, damage types ([damage types](damage-types.md)), skills ([skills](skills.md)), action categories ([action categories](action-categories.md)), accessories ([accessories](accessories.md)) and characters. |
 
 ## Numbers
 
@@ -58,8 +58,8 @@ The `characters` document:
 
 ```json
 { "characters": [
-    { "id": "player", "resources": { "gold": 0.0 }, "slots": ["sword", "missile_wand", "dash"],
-      "accessories": ["stamina_regen"] },
+    { "id": "player", "resources": { "gold": 0.0 },
+      "accessories": ["stamina_regen", "sword", "missile_wand", "dash"] },
     { "id": "boss", "faction": "monsters", "stats": { "health_max": 500 }, "accessories": ["plodding"],
       "ai": { "combatant": true } }
 ] }
@@ -68,7 +68,7 @@ The `characters` document:
 - `stats` overrides **attribute** base values.
 - `resources` sets **initial resource** values. Without one, a resource starts at its max, or at 0 if it's unbounded.
 - `accessories` lists starting accessories, added permanently after the stat block is built ([accessories](accessories.md)).
-- `slots` (optional, ≤ 4, each with a `primary`/`secondary` effect) lists quick-slot accessories, added after them ([slots](accessories.md#slots-and-equipping)).
+- Players use held accessories through their [action categories](action-categories.md); there are no slots.
 - `faction` (optional) names a faction from the `factions` document; without one the character is unaligned. `ai` (optional) tunes AI behaviour. Both: [ai](ai.md#factions).
 - Ids are unique.
 
@@ -85,7 +85,7 @@ Resistances are not core stats: each damage type names the attributes that resis
 
 ## Loading
 
-1. The host reads its data files and passes them to `Sim::load_definitions` (or `mythic_definitions::load_definitions`) as named documents (`stats`, `damage_types`, `skills`, `accessories`, `factions`, `characters`, all required; `mythic_data::DataDocument`).
+1. The host reads its data files and passes them to `Sim::load_definitions` (or `mythic_definitions::load_definitions`) as named documents (`stats`, `damage_types`, `skills`, `action_categories`, `accessories`, `factions`, `characters`, all required; `mythic_data::DataDocument`).
 2. Loading is **all-or-nothing**. Errors name the document and the problem:
    - a JSON error
    - a duplicate key or id

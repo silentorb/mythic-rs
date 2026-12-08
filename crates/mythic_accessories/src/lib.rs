@@ -6,6 +6,7 @@
 //! See docs/features/accessories.md.
 
 use mythic_definitions::accessories::{accessory_index, EffectDefinition, EffectKind, OnDuplicate, Trigger};
+use mythic_definitions::action_categories::ActionCategoryId;
 use mythic_definitions::Definitions;
 use mythic_world::error::SimError;
 use mythic_ids::{take_id, AccessoryId, CharacterId};
@@ -28,14 +29,6 @@ impl AddOutcome {
 			AddOutcome::Added(id) | AddOutcome::Extended(id) | AddOutcome::Ignored(id) => id,
 		}
 	}
-}
-
-/// Result of selecting a quick slot.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SlotOutcome {
-	Equipped(AccessoryId),
-	/// The slot is empty (or out of range); nothing changed.
-	Empty,
 }
 
 /// Activated actions a controller can request.
@@ -271,12 +264,6 @@ pub fn remove_from_character(
 		.position(|a| a.id == accessory)
 		.ok_or(SimError::UnknownAccessory)?;
 	let removed = character.accessories.remove(index);
-	for slot in character.slots.iter_mut().filter(|s| **s == Some(accessory)) {
-		*slot = None;
-	}
-	if character.equipped == Some(accessory) {
-		character.equipped = None;
-	}
 	refresh(character, definitions)?;
 	for kind in effects_with(character, definitions, removed.definition, Trigger::Removal)? {
 		apply_instant(character, definitions, next_id, kind)?;
@@ -328,44 +315,40 @@ pub fn update_character(
 	Ok(())
 }
 
-/// What a character wields by default: its first slotted accessory, else (AI, no
-/// slots) its first held activatable accessory (Unreal `initializeCharacterAccessories`).
-pub fn default_equipped(character: &Character, definitions: &Definitions) -> Option<AccessoryId> {
-	character.slots.iter().flatten().next().copied().or_else(|| {
-		character
-			.accessories
-			.iter()
-			.find(|a| definitions.accessories[a.definition].is_activatable())
-			.map(|a| a.id)
-	})
-}
-
-/// The first effect of the equipped accessory for `action`: (accessory index, effect index).
-fn equipped_effect(character: &Character, definitions: &Definitions, action: Action) -> Option<(usize, usize)> {
-	let equipped = character.equipped?;
-	let index = character.accessories.iter().position(|a| a.id == equipped)?;
-	let trigger = action.trigger();
-	definitions.accessories[character.accessories[index].definition]
-		.effects
+/// The active accessory of `category`: the first held accessory in that category (index
+/// into `character.accessories`), so removing it falls back to the next one held.
+pub fn active_in_category(
+	character: &Character,
+	definitions: &Definitions,
+	category: ActionCategoryId,
+) -> Option<usize> {
+	character
+		.accessories
 		.iter()
-		.position(|e| e.trigger == trigger)
-		.map(|effect| (index, effect))
+		.position(|a| definitions.accessories[a.definition].category == Some(category))
 }
 
-/// Use the equipped accessory's effect for `action`: check life, body, cooldown and
-/// cost together, then pay, start the cooldown, and apply the effect to the holder.
-/// Attack kinds (`melee`, `missile`) act on the world; the sim dispatches them.
-pub fn use_on_character(
+/// Use held accessory `index` (into `character.accessories`): its first effect with the
+/// action's trigger. Checks life, body, cooldown and cost together, then pays, starts the
+/// cooldown, and applies the (skill-scaled) effect to the holder. Attack kinds (`melee`,
+/// `missile`) act on the world; the sim dispatches them. No such effect: `NothingToUse`.
+pub fn use_accessory(
 	character: &mut Character,
 	definitions: &Definitions,
 	next_id: &mut u32,
+	index: usize,
 	action: Action,
 	has_body: bool,
 ) -> Result<UseOutcome, SimError> {
-	let Some((index, effect_index)) = equipped_effect(character, definitions, action) else {
+	let accessory = character.accessories.get(index).ok_or(SimError::UnknownAccessory)?;
+	let trigger = action.trigger();
+	let Some(effect_index) = definitions.accessories[accessory.definition]
+		.effects
+		.iter()
+		.position(|e| e.trigger == trigger)
+	else {
 		return Ok(UseOutcome::NothingToUse);
 	};
-	let accessory = &character.accessories[index];
 	let effect = definitions.accessories[accessory.definition].effects[effect_index].clone();
 	let accessory_id = accessory.id;
 	let mut unmet = Unmet::default();
@@ -394,29 +377,38 @@ pub fn use_on_character(
 	})
 }
 
-/// Equip quick slot `slot` (0-based). An empty or out-of-range slot changes nothing.
-pub fn select_slot(character: &mut Character, slot: usize) -> SlotOutcome {
-	match character.slots.get(slot).copied().flatten() {
-		Some(id) => {
-			character.equipped = Some(id);
-			SlotOutcome::Equipped(id)
-		}
-		None => SlotOutcome::Empty,
+/// A player's category button: use `category`'s active accessory with `action`
+/// (`NothingToUse` when the category has none). A use marks the category last used
+/// (what the player wields).
+pub fn use_category(
+	character: &mut Character,
+	definitions: &Definitions,
+	next_id: &mut u32,
+	category: ActionCategoryId,
+	action: Action,
+	has_body: bool,
+) -> Result<UseOutcome, SimError> {
+	let Some(index) = active_in_category(character, definitions, category) else {
+		return Ok(UseOutcome::NothingToUse);
+	};
+	let outcome = use_accessory(character, definitions, next_id, index, action, has_body)?;
+	if matches!(outcome, UseOutcome::Used { .. }) {
+		character.last_used_category = Some(category);
 	}
+	Ok(outcome)
 }
 
-/// Equip any held accessory that has a `primary` or `secondary` effect (AI wielding).
-pub fn equip(character: &mut Character, definitions: &Definitions, accessory: AccessoryId) -> Result<(), SimError> {
-	let held = character
-		.accessories
-		.iter()
-		.find(|a| a.id == accessory)
-		.ok_or(SimError::UnknownAccessory)?;
-	if !definitions.accessories[held.definition].is_activatable() {
-		return Err(SimError::NotActivatable);
-	}
-	character.equipped = Some(accessory);
-	Ok(())
+/// The accessory a player wields (for the view model): the active accessory of the last
+/// used category, else of the first category that has one. Index into
+/// `character.accessories`.
+pub fn wielded(character: &Character, definitions: &Definitions) -> Option<usize> {
+	character
+		.last_used_category
+		.and_then(|c| active_in_category(character, definitions, c))
+		.or_else(|| {
+			(0..definitions.action_categories.len())
+				.find_map(|c| active_in_category(character, definitions, ActionCategoryId(c as u8)))
+		})
 }
 
 // ---- World-level wrappers (look up the character by id) ----
@@ -453,15 +445,36 @@ pub fn remove_accessory(
 	remove_from_character(character, definitions, next_id, accessory)
 }
 
-pub fn use_ability(
+/// `use_category` by character id.
+pub fn use_category_ability(
 	world: &mut World,
 	definitions: &Definitions,
 	character: CharacterId,
+	category: ActionCategoryId,
 	action: Action,
 	has_body: bool,
 ) -> Result<UseOutcome, SimError> {
 	let (character, next_id) = split(world, character)?;
-	use_on_character(character, definitions, next_id, action, has_body)
+	use_category(character, definitions, next_id, category, action, has_body)
+}
+
+/// `use_accessory` on held accessory `accessory` by character id (AI: any held accessory,
+/// whatever its category).
+pub fn use_held_accessory(
+	world: &mut World,
+	definitions: &Definitions,
+	character: CharacterId,
+	accessory: AccessoryId,
+	action: Action,
+	has_body: bool,
+) -> Result<UseOutcome, SimError> {
+	let (character, next_id) = split(world, character)?;
+	let index = character
+		.accessories
+		.iter()
+		.position(|a| a.id == accessory)
+		.ok_or(SimError::UnknownAccessory)?;
+	use_accessory(character, definitions, next_id, index, action, has_body)
 }
 
 /// Update every character (with or without a body). Returns per-character failures.

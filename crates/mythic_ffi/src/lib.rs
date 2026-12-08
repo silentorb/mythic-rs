@@ -16,7 +16,7 @@ use mythic_characters::intent::PlayerInput;
 use mythic_characters::{lifecycle, possession};
 use mythic_combat::services::{Hit, PhysicsQuery, PhysicsResult, QueryShape};
 use mythic_data::DataDocument;
-use mythic_definitions::SLOT_COUNT;
+use mythic_definitions::action_categories::{CategoryMask, MAX_ACTION_CATEGORIES};
 use mythic_ids::{BodyId, CharacterId, ControllerId, PlayerId};
 use mythic_math::{Vector2, Vector3};
 use mythic_nav::NavBuildConfig;
@@ -100,6 +100,8 @@ pub struct MythicSim {
     accessory_ids: Vec<CString>,
     /// Damage type ids as C strings (index = `DamageTypeId`), rebuilt on load.
     damage_type_ids: Vec<CString>,
+    /// Action category ids as C strings (index = `ActionCategoryId`), rebuilt on load.
+    action_category_ids: Vec<CString>,
 }
 
 #[no_mangle]
@@ -112,6 +114,7 @@ pub unsafe extern "C" fn mythic_sim_create(out_sim: *mut *mut MythicSim) -> c_in
         inner: Sim::new(),
         accessory_ids: Vec::new(),
         damage_type_ids: Vec::new(),
+        action_category_ids: Vec::new(),
     }));
     STATUS_OK
 }
@@ -148,8 +151,6 @@ impl From<&MythicPose> for Pose {
 }
 
 pub const MYTHIC_BUTTON_JUMP: u32 = 1;
-pub const MYTHIC_BUTTON_USE_PRIMARY: u32 = 2;
-pub const MYTHIC_BUTTON_USE_SECONDARY: u32 = 4;
 pub const MYTHIC_BODY_ON_FLOOR: u32 = 1;
 
 #[repr(C)]
@@ -159,8 +160,10 @@ pub struct MythicPlayerInput {
     pub move_x: f32,
     pub move_y: f32,
     pub buttons: u32,
-    /// Quick slot selected this step: 1..=MYTHIC_SLOT_COUNT, 0 = none.
-    pub select_slot: u32,
+    /// Action categories whose primary button is pressed or held (bit i = category i).
+    pub use_primary_categories: u32,
+    /// Action categories whose secondary button is pressed or held.
+    pub use_secondary_categories: u32,
 }
 
 #[repr(C)]
@@ -377,11 +380,8 @@ pub unsafe extern "C" fn mythic_sim_step(
                     player: PlayerId(i.player_id),
                     move_local: Vector2::new(i.move_x, i.move_y),
                     jump: i.buttons & MYTHIC_BUTTON_JUMP != 0,
-                    use_primary: i.buttons & MYTHIC_BUTTON_USE_PRIMARY != 0,
-                    use_secondary: i.buttons & MYTHIC_BUTTON_USE_SECONDARY != 0,
-                    select_slot: (1..=SLOT_COUNT as u32)
-                        .contains(&i.select_slot)
-                        .then(|| i.select_slot as usize - 1),
+                    use_primary: CategoryMask((i.use_primary_categories & 0xFF) as u8),
+                    use_secondary: CategoryMask((i.use_secondary_categories & 0xFF) as u8),
                 }
             }));
             reports.clear();
@@ -635,8 +635,8 @@ pub unsafe extern "C" fn mythic_sim_missiles(
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub struct MythicSlotView {
-    /// Accessory definition index; -1 = empty.
+pub struct MythicCategoryView {
+    /// The category's active accessory definition index; -1 = none held.
     pub definition: i32,
     /// Remaining cooldown fraction, 0 = ready.
     pub cooldown: f32,
@@ -653,11 +653,11 @@ pub struct MythicPlayerView {
     pub stamina: f32,
     pub stamina_max: f32,
     pub respawn_in: f32,
-    /// 0-based equipped slot; -1 = none.
-    pub selected_slot: i32,
-    /// Equipped accessory definition index; -1 = none.
-    pub equipped_definition: i32,
-    pub slots: [MythicSlotView; SLOT_COUNT],
+    /// Per action category in declaration order; the first `category_count` are used.
+    pub categories: [MythicCategoryView; MAX_ACTION_CATEGORIES],
+    pub category_count: u32,
+    /// Wielded accessory definition index (the last used category's active one); -1 = none.
+    pub wielded_definition: i32,
 }
 
 fn definition_index(d: Option<usize>) -> i32 {
@@ -690,12 +690,12 @@ pub unsafe extern "C" fn mythic_sim_player_view(
         stamina: view.stamina as f32,
         stamina_max: view.stamina_max as f32,
         respawn_in: view.respawn_in as f32,
-        selected_slot: view.selected_slot.map_or(-1, |s| s as i32),
-        equipped_definition: definition_index(view.equipped),
-        slots: view.slots.map(|s| MythicSlotView {
-            definition: definition_index(s.definition),
-            cooldown: s.cooldown,
+        categories: view.categories.map(|c| MythicCategoryView {
+            definition: definition_index(c.definition),
+            cooldown: c.cooldown,
         }),
+        category_count: view.category_count as u32,
+        wielded_definition: definition_index(view.wielded),
     };
     STATUS_OK
 }
@@ -759,6 +759,31 @@ pub unsafe extern "C" fn mythic_sim_accessory_definition_id(
     let sim = &*sim;
     sim.accessory_ids
         .get(index as usize)
+        .map_or(ptr::null(), |id| id.as_ptr())
+}
+
+/// Number of action categories (0 before definitions load). A host binds category i to
+/// its input (Godot: the `use_<id>` action).
+#[no_mangle]
+pub unsafe extern "C" fn mythic_sim_action_category_count(sim: *const MythicSim) -> u32 {
+    if sim.is_null() {
+        return 0;
+    }
+    let sim = &*sim;
+    sim.action_category_ids.len() as u32
+}
+
+/// Action category id (e.g. "ranged") for index `index`; NULL when out of range. Valid
+/// while the sim lives and its definitions are unchanged.
+#[no_mangle]
+pub unsafe extern "C" fn mythic_sim_action_category_id(sim: *const MythicSim, index: u32) -> *const c_char {
+    if sim.is_null() {
+        return ptr::null();
+    }
+    let sim = &*sim;
+    usize::try_from(index)
+        .ok()
+        .and_then(|i| sim.action_category_ids.get(i))
         .map_or(ptr::null(), |id| id.as_ptr())
 }
 
@@ -936,6 +961,17 @@ pub unsafe extern "C" fn mythic_sim_load_definitions(
                     d.damage_types
                         .iter()
                         .map(|t| CString::new(t.id.as_str()).unwrap_or_default())
+                        .collect()
+                })
+                .unwrap_or_default();
+            sim.action_category_ids = sim
+                .inner
+                .definitions
+                .as_ref()
+                .map(|d| {
+                    d.action_categories
+                        .iter()
+                        .map(|c| CString::new(c.id.as_str()).unwrap_or_default())
                         .collect()
                 })
                 .unwrap_or_default();
@@ -1218,7 +1254,7 @@ mod tests {
     }
 
     #[test]
-    fn damage_type_ids_resolve_after_loading() {
+    fn damage_type_and_action_category_ids_resolve_after_loading() {
         let fixture = mythic_definitions::shipped_documents();
         let names: Vec<CString> = fixture.iter().map(|d| CString::new(d.name).unwrap()).collect();
         let documents: Vec<MythicDataDocument> = fixture
@@ -1235,6 +1271,10 @@ mod tests {
             assert_eq!(mythic_sim_create(&mut sim), STATUS_OK);
             assert!(mythic_sim_damage_type_id(sim, 0).is_null(), "nothing before loading");
             assert_eq!(mythic_sim_load_definitions(sim, documents.as_ptr(), documents.len()), STATUS_OK);
+            assert_eq!(mythic_sim_action_category_count(sim), 3);
+            let ranged = mythic_sim_action_category_id(sim, 1);
+            assert_eq!(std::ffi::CStr::from_ptr(ranged).to_str(), Ok("ranged"));
+            assert!(mythic_sim_action_category_id(sim, 3).is_null());
             let physical = mythic_sim_damage_type_id(sim, 0);
             assert_eq!(std::ffi::CStr::from_ptr(physical).to_str(), Ok("physical"));
             assert!(mythic_sim_damage_type_id(sim, 1).is_null());

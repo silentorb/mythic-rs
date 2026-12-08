@@ -68,7 +68,7 @@ The AI never reads `World`. Each think gets a `ThinkContext` built by the sim, w
 The sim builds `ThinkContext.attacks: &[AttackOption { accessory, range, ready }]` for the thinker: one per held accessory whose `primary` effect is `melee` or `missile`. `ready` means off cooldown and affordable.
 
 - `ready_attack(attacks, distance)` (Unreal `getReadyAttackAccessory`) picks the **ready** option with the **shortest** reach for which `distance ≤ 0.9 × range`. So a character holding both a short melee attack and a missile attacks in melee up close and fires from afar.
-- `attack()` stores `ActionRequest { accessory, target }` in `Actuation.action`. The sim takes it right after the think, `equip`s the accessory and uses its primary through `mythic_accessories::use_on_character`, aimed from the eye at the target body's torso ([combat](combat.md#attacks)).
+- `attack()` stores `ActionRequest { accessory, target }` in `Actuation.action`. The sim takes it right after the think and uses that accessory's primary directly through `mythic_accessories::use_held_accessory` (whatever its [action category](action-categories.md); nothing is equipped), aimed from the eye at the target body's torso ([combat](combat.md#attacks)).
 - Line of sight: the target must be observed this think (perception already uses the navmesh raycast). There is no separate obstruction trace; walls stop missiles through the physics services.
 
 ## Schedule

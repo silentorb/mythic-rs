@@ -6,7 +6,6 @@ use mythic_ids::{take_id, BodyId, CharacterId, ControllerId, PlayerId};
 use mythic_math::Vector3;
 use mythic_ai::Intellect;
 use mythic_world::{Body, Character, Controller, ControllerKind, Life, Player, Pose, World};
-use mythic_definitions::SLOT_COUNT;
 
 /// Create a player together with its own Player controller (which starts with no body).
 pub fn create_player(world: &mut World) -> (PlayerId, ControllerId) {
@@ -48,19 +47,13 @@ pub fn create_character(
 		accessories: Vec::new(),
 		modifiers: Vec::new(),
 		faction: definition.faction,
-		slots: [None; SLOT_COUNT],
-		equipped: None,
+		last_used_category: None,
 		life: Life::Alive,
 	};
 	let next_id = &mut world.ids.next_accessory;
 	for &accessory in &definition.accessories {
 		mythic_accessories::add_to_character(&mut character, definitions, next_id, accessory, None)?;
 	}
-	for (slot, &accessory) in definition.slots.iter().enumerate() {
-		let id = mythic_accessories::add_to_character(&mut character, definitions, next_id, accessory, None)?.id();
-		character.slots[slot] = Some(id);
-	}
-	character.equipped = mythic_accessories::default_equipped(&character, definitions);
 	world.characters.push(character);
 	Ok(id)
 }

@@ -2,7 +2,7 @@
 
 Attacks, damage, death, corpses and respawn. All rules live in `mythic_combat` (with its `services` query protocol; events in `mythic_world::events`); the host answers hit queries and presents the results.
 
-Related: [accessories](accessories.md) (attack effect kinds, slots), [physics services](physics-services.md) (hit queries), [AI](ai.md#combat), [world and characters](world-and-characters.md).
+Related: [accessories](accessories.md) (attack effect kinds), [action categories](action-categories.md) (player use), [physics services](physics-services.md) (hit queries), [AI](ai.md#combat), [world and characters](world-and-characters.md).
 
 Unreal inspiration (organization only): `Simulation/Combat` (`AttackEffect`, `Projectile`, `Attacking::meleeAttack`, `DamageApplication`), `UCharacterState::die`/`resurrect`, the player respawn timer, and Intelligence `getReadyAttackAccessory`.
 
@@ -23,7 +23,7 @@ Unreal inspiration (organization only): `Simulation/Combat` (`AttackEffect`, `Pr
 | Field | Meaning |
 |-------|---------|
 | `Character.life: Life` | `Alive` or `Dead { respawn_in: Option<f64> }` (`None` = stays dead) |
-| `Character.slots: [Option<AccessoryId>; 4]`, `Character.equipped` | See [accessories](accessories.md#slots-and-equipping) |
+| `Character.last_used_category` | What the player wields; see [action categories](action-categories.md) |
 | `Body.corpse: Option<f64>` | Seconds until the corpse is removed; `None` while alive |
 | `Player.spawn: Option<Pose>` | Respawn pose (`mythic_characters::lifecycle::set_player_spawn`); the host sets it at bootstrap |
 | `World.missiles: Vec<Missile>` | `{ id: MissileId, owner, owner_body, position, velocity, damages, remaining_range }` (`damages`: typed parts, [damage types](damage-types.md)) |
@@ -32,7 +32,7 @@ Unreal inspiration (organization only): `Simulation/Combat` (`AttackEffect`, `Pr
 
 ## Attacks
 
-A player's `use_primary`/`use_secondary` or an AI `ActionRequest` goes through `mythic_accessories::use_on_character` (life, body, cooldown and cost checks, payment, cooldown start). On `Used`, the sim looks up the effect kind and pushes `SimEvent::Activated { character, accessory, kind }`, then `attacks::dispatch`:
+A player's category buttons (`use_category`) or an AI `ActionRequest` (`use_held_accessory`) go through `mythic_accessories::use_accessory` (life, body, cooldown and cost checks, payment, cooldown start). On `Used`, the sim looks up the effect kind and pushes `SimEvent::Activated { character, accessory, kind }`, then `attacks::dispatch`:
 
 - **Aim.** Players: `look_aim(body.pose)` (eye, yaw and reported pitch). AI: `aim_at(body.pose, target body + TORSO_HEIGHT)`.
 - **Melee** `{ damages, range, arc }`: without an `arc`, queues `Sphere { center: eye + aim·range/2, radius: range/2 }`; with one (a horizontal slash, e.g. the sword's 120°), queues `Sphere { center: eye, radius: range }` and records a `Sector` (eye XY, the aim's horizontal heading, `arc/2`). Either excludes the attacker's body, with `Purpose::Melee { attacker, damages, sector }`. An aim with no horizontal heading (straight up/down) slashes all round.
@@ -71,7 +71,7 @@ At the start of each step, `attacks::resolve` matches the stored results to last
 - Pushes `Died { character, body, killer }`.
 
 While dead or a corpse:
-- `use_on_character` reports `Unmet::DEAD`; slot selection is ignored.
+- `use_accessory` reports `Unmet::DEAD`.
 - `mythic_accessories::update_character` still expires durations and counts cooldowns but skips tick effects (no regeneration).
 - `build_commands` gives corpses an idle intent (they still fall).
 - AI: corpses are not observed, do not think and have no crowd agent.
@@ -93,7 +93,7 @@ While dead or a corpse:
 2. apply body reports
 3. `life::update`
 4. `accessories::update_all`
-5. player slot selects, then player activations (dispatching attacks)
+5. player category activations (dispatching attacks)
 6. AI (`update_ai`; thinks may emit `ActionRequest`s), then AI activations
 7. `missiles::advance`
 8. intents and locomotion → commands
@@ -104,7 +104,7 @@ While dead or a corpse:
 - `Sim::events()`: `SimEvent`s from the last step.
 - `Sim::missiles()`.
 - `Sim::queries()`.
-- `Sim::player_view(player) -> Option<PlayerView>`: `{ character, health, health_max, stamina, stamina_max, alive, respawn_in, selected_slot, equipped (definition index), slots[4] { definition, cooldown fraction } }`. The cooldown fraction is the largest `remaining / cooldown` over the slot accessory's activated effects.
+- `Sim::player_view(player) -> Option<PlayerView>`: `{ character, health, health_max, stamina, stamina_max, alive, respawn_in, categories[8] { definition, cooldown fraction }, category_count, wielded (definition index) }`. The cooldown fraction is the largest `remaining / cooldown` over the category's active accessory's activated effects ([action categories](action-categories.md#views)).
 - `Sim::queue_damage(character, amount)`: sourceless, untyped damage at the next step start (automation and debug).
 
 ## Testing
@@ -122,7 +122,7 @@ Unit tests (`cargo test -p mythic_combat -p mythic_ai -p mythic_sim`; the whole-
   - missiles hit and kill; walls stop them without damage; unanswered missiles expire at their range
   - unknown results are counted
   - a dead player idles and cannot act, then respawns at its spawn
-  - `player_view` slots, selection and cooldowns
+  - `player_view` categories, wielded accessory and cooldowns
   - the wanderer closes in and claws; the spitter spits from afar and claws up close; AI ignores the dead
 - `mythic_combat::services`: `Sector::reaches` inside the angle, outside unless the radius reaches in, full circle
 - `mythic_ai::actuation`: weapon choice by range and readiness; an attacker in range requests its weapon

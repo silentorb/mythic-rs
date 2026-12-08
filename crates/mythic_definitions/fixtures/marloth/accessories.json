@@ -12,6 +12,7 @@
         {
             "id": "dash",
             "tags": ["ability"],
+            "category": "mobility",
             "description": "Primary action: spend stamina for a short burst of haste.",
             "effects": [
                 {
@@ -24,6 +25,7 @@
         {
             "id": "sword",
             "tags": ["weapon"],
+            "category": "melee",
             "description": "Primary action: a horizontal slash across a 120° arc.",
             "effects": [
                 { "trigger": "primary", "kind": "melee", "damages": [ { "type": "physical", "amount": 25 } ], "range": 2.0, "arc": 120, "cooldown": 0.5 }
@@ -32,6 +34,7 @@
         {
             "id": "missile_wand",
             "tags": ["weapon"],
+            "category": "ranged",
             "description": "Primary action: spend stamina to launch a missile.",
             "effects": [
                 {
@@ -44,6 +47,7 @@
         {
             "id": "claws",
             "tags": ["weapon"],
+            "category": "melee",
             "description": "Primary action: a monster's melee swipe.",
             "effects": [
                 { "trigger": "primary", "kind": "melee", "damages": [ { "type": "physical", "amount": 10 } ], "range": 1.8, "cooldown": 1.0 }
@@ -52,6 +56,7 @@
         {
             "id": "spit",
             "tags": ["weapon"],
+            "category": "ranged",
             "description": "Primary action: a monster's slow missile.",
             "effects": [
                 { "trigger": "primary", "kind": "missile", "damages": [ { "type": "physical", "amount": 8 } ], "speed": 12, "range": 25, "cooldown": 1.5 }

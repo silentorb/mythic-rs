@@ -34,14 +34,14 @@ The host runs one bulk exchange per physics frame. It sends, in RH Z-up:
 
 - **Reports:** one `BodyReport` per live body (pose, velocity, on-floor, gravity).
 - **Service results:** the answers to last step's physics queries ([physics services](physics-services.md)).
-- **Player input:** one `PlayerInput` per local player (move vector; jump edge; `use_primary`/`use_secondary` and `select_slot`).
+- **Player input:** one `PlayerInput` per local player (move vector; jump edge; `use_primary`/`use_secondary` category masks, see [action categories](action-categories.md)).
 
 `Sim::step` then:
 
 - Apply last step's hits (damage, deaths) ([combat](combat.md#step-order)).
 - Apply the reports to the Body records. Reports for unknown bodies are skipped and counted, which is an explicit outcome and not fatal.
 - Count down corpse and respawn timers (removing corpses, respawning players).
-- Update every character's accessories (durations, cooldowns, `rate × dt` effects), then apply slot selections and `use_primary`/`use_secondary` activations ([accessories](accessories.md#in-the-sim-step)). Stat changes take effect in the same step; attacks queue queries or launch missiles.
+- Update every character's accessories (durations, cooldowns, `rate × dt` effects), then apply the players' category activations ([accessories](accessories.md#in-the-sim-step)). Stat changes take effect in the same step; attacks queue queries or launch missiles.
 - Run the AI ([ai](ai.md#sim-step)): sync crowd agents to the living bodies, think for the minds due this step, advance the DetourCrowd, steer each AI body from its agent's velocity, then apply the AI's attacks.
 - Advance missiles (queueing a ray per missile).
 - Resolve each possessing controller's `MoveIntent`. A Player controller passes its player's input through. An AI controller uses its steering intent (idle without a navmesh).

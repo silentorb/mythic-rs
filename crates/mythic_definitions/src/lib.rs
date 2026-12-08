@@ -5,6 +5,7 @@
 
 use crate::accessories::{accessory_index, parse_accessories, AccessoryDefinition, ACCESSORIES_DOCUMENT};
 use crate::damage_types::{parse_damage_types, DamageTypeDefinition, DAMAGE_TYPES_DOCUMENT};
+use crate::action_categories::{parse_action_categories, ActionCategoryDefinition, ACTION_CATEGORIES_DOCUMENT};
 use crate::skills::{parse_skills, SkillsDefinition, SKILLS_DOCUMENT};
 use mythic_factions::{faction_id, parse_factions, FactionId, Factions, FACTIONS_DOCUMENT};
 use mythic_resourceful::{
@@ -12,6 +13,7 @@ use mythic_resourceful::{
 	StatRegistry,
 };
 pub mod accessories;
+pub mod action_categories;
 pub mod damage_types;
 pub mod skills;
 
@@ -20,8 +22,6 @@ use mythic_data::{definition_error, find_document, DataDocument, DefinitionError
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
-/// Accessory slots per character (the loadout size definitions validate against).
-pub const SLOT_COUNT: usize = 4;
 
 pub const STATS_DOCUMENT: &str = "stats";
 pub const CHARACTERS_DOCUMENT: &str = "characters";
@@ -50,9 +50,6 @@ pub struct CharacterDefinition {
 	pub resource_overrides: Vec<(StatId, f64)>,
 	/// Starting accessories (indexes into `Definitions.accessories`), added permanently.
 	pub accessories: Vec<usize>,
-	/// Quick-slot accessories (≤ `SLOT_COUNT`, each activatable), added permanently and
-	/// assigned to slots 1.. in order; slot 1 starts equipped.
-	pub slots: Vec<usize>,
 	/// Faction (`data/factions.json`); `None` is unaligned (neutral to everyone).
 	pub faction: Option<FactionId>,
 	/// How the character behaves when an AI controller possesses its body.
@@ -66,6 +63,8 @@ pub struct Definitions {
 	pub damage_types: Vec<DamageTypeDefinition>,
 	/// Which attributes are skills, and how effects' skills scale them.
 	pub skills: SkillsDefinition,
+	/// The game's action buttons, in order (`ActionCategoryId` indexes this).
+	pub action_categories: Vec<ActionCategoryDefinition>,
 	pub accessories: Vec<AccessoryDefinition>,
 	pub characters: Vec<CharacterDefinition>,
 	pub factions: Factions,
@@ -111,8 +110,6 @@ struct RawCharacter {
 	resources: BTreeMap<String, f64>,
 	#[serde(default)]
 	accessories: Vec<String>,
-	#[serde(default)]
-	slots: Vec<String>,
 	faction: Option<String>,
 	ai: Option<RawAiProfile>,
 }
@@ -260,28 +257,6 @@ fn parse_characters(
 				})
 			})
 			.collect::<Result<Vec<_>, _>>()?;
-		if character.slots.len() > SLOT_COUNT {
-			return Err(error(
-				CHARACTERS_DOCUMENT,
-				format!("character '{}' has more than {SLOT_COUNT} slots", character.id),
-			));
-		}
-		let slots = character
-			.slots
-			.iter()
-			.map(|id| {
-				let index = accessory_index(accessories, id).ok_or_else(|| {
-					error(CHARACTERS_DOCUMENT, format!("character '{}' slots name unknown accessory '{id}'", character.id))
-				})?;
-				if !accessories[index].is_activatable() {
-					return Err(error(
-						CHARACTERS_DOCUMENT,
-						format!("character '{}' slot accessory '{id}' has no primary/secondary effect", character.id),
-					));
-				}
-				Ok(index)
-			})
-			.collect::<Result<Vec<_>, _>>()?;
 		let faction = match &character.faction {
 			None => None,
 			Some(name) => Some(faction_id(factions, name).ok_or_else(|| {
@@ -294,7 +269,6 @@ fn parse_characters(
 			base_overrides: resolve_overrides(registry, &character.id, &character.stats, false)?,
 			resource_overrides: resolve_overrides(registry, &character.id, &character.resources, true)?,
 			accessories: starting,
-			slots,
 			id: character.id,
 		};
 		// Validate values (e.g. non-finite) by building the block once.
@@ -312,6 +286,7 @@ pub fn load_definitions(documents: &[DataDocument]) -> Result<Definitions, Defin
 			STATS_DOCUMENT,
 			DAMAGE_TYPES_DOCUMENT,
 			SKILLS_DOCUMENT,
+			ACTION_CATEGORIES_DOCUMENT,
 			ACCESSORIES_DOCUMENT,
 			FACTIONS_DOCUMENT,
 			CHARACTERS_DOCUMENT,
@@ -325,8 +300,14 @@ pub fn load_definitions(documents: &[DataDocument]) -> Result<Definitions, Defin
 	let core = core_stats(&stats)?;
 	let damage_types = parse_damage_types(find_document(documents, DAMAGE_TYPES_DOCUMENT)?, &stats)?;
 	let skills = parse_skills(find_document(documents, SKILLS_DOCUMENT)?, &stats)?;
-	let accessories =
-		parse_accessories(find_document(documents, ACCESSORIES_DOCUMENT)?, &stats, &damage_types, &skills)?;
+	let action_categories = parse_action_categories(find_document(documents, ACTION_CATEGORIES_DOCUMENT)?)?;
+	let accessories = parse_accessories(
+		find_document(documents, ACCESSORIES_DOCUMENT)?,
+		&stats,
+		&damage_types,
+		&skills,
+		&action_categories,
+	)?;
 	let factions = parse_factions(find_document(documents, FACTIONS_DOCUMENT)?)?;
 	let characters =
 		parse_characters(find_document(documents, CHARACTERS_DOCUMENT)?, &stats, &accessories, &factions)?;
@@ -334,6 +315,7 @@ pub fn load_definitions(documents: &[DataDocument]) -> Result<Definitions, Defin
 		stats,
 		damage_types,
 		skills,
+		action_categories,
 		accessories,
 		characters,
 		factions,
@@ -349,7 +331,7 @@ pub fn shipped_definitions() -> Definitions {
 }
 
 #[cfg(any(test, feature = "fixtures"))]
-pub fn shipped_documents() -> [DataDocument<'static>; 6] {
+pub fn shipped_documents() -> [DataDocument<'static>; 7] {
 	[
 		DataDocument {
 			name: STATS_DOCUMENT,
@@ -362,6 +344,10 @@ pub fn shipped_documents() -> [DataDocument<'static>; 6] {
 		DataDocument {
 			name: SKILLS_DOCUMENT,
 			bytes: include_bytes!("../fixtures/marloth/skills.json"),
+		},
+		DataDocument {
+			name: ACTION_CATEGORIES_DOCUMENT,
+			bytes: include_bytes!("../fixtures/marloth/action_categories.json"),
 		},
 		DataDocument {
 			name: ACCESSORIES_DOCUMENT,
@@ -445,6 +431,10 @@ mod tests {
 				bytes: skills.as_bytes(),
 			},
 			DataDocument {
+				name: ACTION_CATEGORIES_DOCUMENT,
+				bytes: br#"{"action_categories": [{"id": "hit"}, {"id": "move"}]}"#,
+			},
+			DataDocument {
 				name: ACCESSORIES_DOCUMENT,
 				bytes: accessories.as_bytes(),
 			},
@@ -473,9 +463,15 @@ mod tests {
 		let names = |d: &CharacterDefinition| -> Vec<&str> {
 			d.accessories.iter().map(|&i| defs.accessories[i].id.as_str()).collect()
 		};
-		assert_eq!(names(player), vec!["stamina_regen"]);
-		let slots: Vec<&str> = player.slots.iter().map(|&i| defs.accessories[i].id.as_str()).collect();
-		assert_eq!(slots, vec!["sword", "missile_wand", "dash"]);
+		assert_eq!(names(player), vec!["stamina_regen", "sword", "missile_wand", "dash"]);
+		let category = |id: &str| {
+			let accessory = &defs.accessories[accessories::accessory_index(&defs.accessories, id).unwrap()];
+			accessory.category.map(|c| defs.action_categories[c.index()].id.as_str())
+		};
+		assert_eq!(
+			(category("sword"), category("missile_wand"), category("dash"), category("stamina_regen")),
+			(Some("melee"), Some("ranged"), Some("mobility"), None)
+		);
 		assert_eq!(names(wanderer), vec!["plodding", "claws"]);
 		let health = stat_id(&defs.stats, "health").unwrap();
 		assert_eq!(resource_value(&player_block, &defs.stats, health), Ok(100.0));
@@ -704,18 +700,36 @@ mod tests {
 	}
 
 	#[test]
-	fn slots_are_validated() {
-		let accessories = r#"{"accessories": [
-			{"id": "w", "effects": [{"trigger": "primary", "kind": "melee", "damages": [{"type": "physical", "amount": 1}], "range": 1}]},
-			{"id": "t", "effects": [{"trigger": "passive", "kind": "modifier", "stat": "armor", "op": "add", "amount": 1}]}
-		]}"#;
-		let slots = |list: &str| {
-			load_with_accessories(MIN_STATS, accessories, &format!(r#"{{"characters": [{{"id": "c", "slots": {list}}}]}}"#))
-		};
-		assert!(slots(r#"["w", "w", "w", "w"]"#).is_ok());
-		assert!(err_message(slots(r#"["w", "w", "w", "w", "w"]"#)).contains("more than 4 slots"));
-		assert!(err_message(slots(r#"["x"]"#)).contains("unknown accessory 'x'"));
-		assert!(err_message(slots(r#"["t"]"#)).contains("no primary/secondary effect"));
+	fn accessory_categories_are_validated() {
+		let chars = r#"{"characters": []}"#;
+		let weapon = r#""effects": [{"trigger": "primary", "kind": "melee", "damages": [{"type": "physical", "amount": 1}], "range": 1}]"#;
+		let defs = load_with_accessories(
+			MIN_STATS,
+			&format!(r#"{{"accessories": [{{"id": "w", "category": "move", {weapon}}}, {{"id": "u", {weapon}}}]}}"#),
+			chars,
+		)
+		.unwrap();
+		assert_eq!(defs.accessories[0].category, Some(action_categories::ActionCategoryId(1)));
+		assert_eq!(defs.accessories[1].category, None);
+		assert!(err_message(load_with_accessories(
+			MIN_STATS,
+			&format!(r#"{{"accessories": [{{"id": "w", "category": "jump", {weapon}}}]}}"#),
+			chars
+		))
+		.contains("unknown action category 'jump'"));
+		assert!(err_message(load_with_accessories(
+			MIN_STATS,
+			r#"{"accessories": [{"id": "t", "category": "hit", "effects": [{"trigger": "passive", "kind": "modifier", "stat": "armor", "op": "add", "amount": 1}]}]}"#,
+			chars
+		))
+		.contains("has a category but nothing to activate"));
+		// Quick slots are gone: `slots` is an unknown field.
+		assert!(err_message(load_with_accessories(
+			MIN_STATS,
+			&format!(r#"{{"accessories": [{{"id": "w", {weapon}}}]}}"#),
+			r#"{"characters": [{"id": "c", "slots": ["w"]}]}"#
+		))
+		.starts_with("characters:"));
 	}
 
 	#[test]
@@ -765,6 +779,24 @@ mod tests {
 			},
 		];
 		assert_eq!(load_definitions(&no_skills).unwrap_err(), error(SKILLS_DOCUMENT, "document missing"));
+		let no_categories = [
+			DataDocument {
+				name: STATS_DOCUMENT,
+				bytes: MIN_STATS.as_bytes(),
+			},
+			DataDocument {
+				name: DAMAGE_TYPES_DOCUMENT,
+				bytes: MIN_DAMAGE_TYPES.as_bytes(),
+			},
+			DataDocument {
+				name: SKILLS_DOCUMENT,
+				bytes: MIN_SKILLS.as_bytes(),
+			},
+		];
+		assert_eq!(
+			load_definitions(&no_categories).unwrap_err(),
+			error(ACTION_CATEGORIES_DOCUMENT, "document missing")
+		);
 		let unknown = [DataDocument {
 			name: "items",
 			bytes: b"{}",

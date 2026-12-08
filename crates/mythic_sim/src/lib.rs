@@ -21,12 +21,12 @@ pub mod sim;
 mod step_tests;
 
 pub use sim::{
-	BodyCommand, BodyReport, LoadDefinitionsError, NavStats, PlayerView, Sim, SlotView, Snapshot,
+	BodyCommand, BodyReport, CategoryView, LoadDefinitionsError, NavStats, PlayerView, Sim, Snapshot,
 	SnapshotEntity, StepInput, StepSummary,
 };
 
 /// Library / protocol version string for smoke tests and FFI.
-pub const VERSION: &str = "0.8.0";
+pub const VERSION: &str = "0.9.0";
 
 #[cfg(test)]
 mod tests {

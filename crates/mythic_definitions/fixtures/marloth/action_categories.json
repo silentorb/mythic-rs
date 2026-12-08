@@ -1,0 +1,7 @@
+{
+    "action_categories": [
+        { "id": "melee", "description": "Close-range attacks (left mouse / right trigger)." },
+        { "id": "ranged", "description": "Missiles (right mouse / left trigger)." },
+        { "id": "mobility", "description": "Movement abilities (Shift / B)." }
+    ]
+}

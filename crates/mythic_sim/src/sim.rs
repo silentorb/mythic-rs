@@ -1,5 +1,5 @@
 //! The per-step pipeline: service replies (hits) → reports in → life timers →
-//! accessories → slot selects and activations → AI (crowd sync, thinks and their
+//! accessories → category activations → AI (crowd sync, thinks and their
 //! attacks, crowd update, steering) → missiles → intents → velocities → commands,
 //! queries and events out.
 
@@ -11,7 +11,7 @@ use mythic_combat::{self as combat, attacks, life};
 use mythic_world::events::{ActivationKind, SimEvent};
 use mythic_ids::AccessoryId;
 use mythic_world::{Life};
-use mythic_definitions::SLOT_COUNT;
+use mythic_definitions::action_categories::{ActionCategoryId, MAX_ACTION_CATEGORIES};
 use mythic_combat::services::{PhysicsQuery, PhysicsResult, Purpose};
 use mythic_resourceful::{can_pay, resource_max, resource_value, stat_id};
 use mythic_ai::schedule::{due_thinkers, first_think_tick, MAX_THINKS_PER_STEP, THINK_INTERVAL_TICKS};
@@ -87,10 +87,10 @@ pub struct Snapshot {
 /// Per-step AI output: each AI body's steering intent, and the attacks its mind chose.
 type AiStepOutput = (Vec<(BodyId, MoveIntent)>, Vec<(CharacterId, ActionRequest)>);
 
-/// One quick slot as the HUD shows it.
+/// One action category as the HUD shows it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct SlotView {
-	/// Accessory definition index; `None` = empty slot.
+pub struct CategoryView {
+	/// Definition index of the category's active accessory; `None` = none held.
 	pub definition: Option<usize>,
 	/// Longest remaining cooldown of its activated effects as a fraction of the full
 	/// cooldown (0 = ready).
@@ -108,11 +108,12 @@ pub struct PlayerView {
 	pub alive: bool,
 	/// Seconds until respawn while dead; 0 otherwise.
 	pub respawn_in: f64,
-	/// Index of the equipped quick slot, if the equipped accessory is slotted.
-	pub selected_slot: Option<usize>,
-	/// Definition index of the equipped accessory (for the wielded view model).
-	pub equipped: Option<usize>,
-	pub slots: [SlotView; SLOT_COUNT],
+	/// Per action category, in declaration order (the first `category_count` are used).
+	pub categories: [CategoryView; MAX_ACTION_CATEGORIES],
+	pub category_count: usize,
+	/// Definition index of the wielded accessory (the view model): the last used
+	/// category's active accessory, else the first category's that has one.
+	pub wielded: Option<usize>,
 }
 
 /// Why `Sim::load_definitions` refused a definition set.
@@ -233,7 +234,7 @@ impl Sim {
 	}
 
 	/// One step: last step's hits → reports → life timers → accessory update (every
-	/// character) → slot selects and activations → AI → missiles → intents and
+	/// character) → category activations → AI → missiles → intents and
 	/// locomotion (so stat changes apply on the same step) → commands, queries, events.
 	pub fn step(&mut self, input: &StepInput) -> StepSummary {
 		self.events.clear();
@@ -269,7 +270,6 @@ impl Sim {
 		if let Some(definitions) = self.definitions.as_ref() {
 			summary.errors.extend(life::update(&mut self.world, definitions, dt, &mut self.events));
 			summary.errors.extend(accessories::update_all(&mut self.world, definitions, dt));
-			apply_slot_selects(&mut self.world, input.player_inputs);
 			let mut out = ActivationOut {
 				summary: &mut summary,
 				queries: &mut queries,
@@ -351,10 +351,14 @@ impl Sim {
 				.and_then(|id| resource_max(&character.stats, stats, id).ok().flatten())
 				.unwrap_or(0.0)
 		};
-		let accessory = |id: AccessoryId| character.accessories.iter().find(|a| a.id == id);
-		let mut slots = [SlotView::default(); SLOT_COUNT];
-		for (view, slot) in slots.iter_mut().zip(character.slots) {
-			let Some(held) = slot.and_then(accessory) else { continue };
+		let mut categories = [CategoryView::default(); MAX_ACTION_CATEGORIES];
+		let category_count = definitions.action_categories.len().min(MAX_ACTION_CATEGORIES);
+		for (index, view) in categories.iter_mut().enumerate().take(category_count) {
+			let category = ActionCategoryId(index as u8);
+			let Some(active) = accessories::active_in_category(character, definitions, category) else {
+				continue;
+			};
+			let held = &character.accessories[active];
 			let effects = &definitions.accessories[held.definition].effects;
 			let cooldown = effects
 				.iter()
@@ -362,7 +366,7 @@ impl Sim {
 				.filter(|(e, _)| e.cooldown > 0.0)
 				.map(|(e, remaining)| (remaining / e.cooldown) as f32)
 				.fold(0.0, f32::max);
-			*view = SlotView {
+			*view = CategoryView {
 				definition: Some(held.definition),
 				cooldown,
 			};
@@ -380,9 +384,9 @@ impl Sim {
 				} => t.max(0.0),
 				_ => 0.0,
 			},
-			selected_slot: character.equipped.and_then(|e| character.slots.iter().position(|s| *s == Some(e))),
-			equipped: character.equipped.and_then(accessory).map(|a| a.definition),
-			slots,
+			categories,
+			category_count,
+			wielded: accessories::wielded(character, definitions).map(|i| character.accessories[i].definition),
 		})
 	}
 
@@ -528,34 +532,27 @@ struct ActivationOut<'a> {
 	events: &'a mut Vec<SimEvent>,
 }
 
-/// Quick-slot selections (players): equip the slot's accessory. Empty slots and the
-/// dead change nothing.
-fn apply_slot_selects(world: &mut World, inputs: &[PlayerInput]) {
-	for input in inputs {
-		let Some(slot) = input.select_slot else { continue };
-		let Some((character, _)) = acting_character(world, input.player) else { continue };
-		if let Some(record) = world.character_mut(character).filter(|c| c.life.is_alive()) {
-			accessories::select_slot(record, slot);
-		}
-	}
-}
-
+/// Players' category buttons: each pressed or held category, in order, primary then
+/// secondary, uses its active accessory.
 fn apply_activations(world: &mut World, definitions: &Definitions, inputs: &[PlayerInput], out: &mut ActivationOut) {
 	for input in inputs {
-		let actions = [(input.use_primary, Action::Primary), (input.use_secondary, Action::Secondary)];
-		for (pressed, action) in actions {
-			if !pressed {
-				continue;
+		for index in 0..definitions.action_categories.len().min(MAX_ACTION_CATEGORIES) {
+			let category = ActionCategoryId(index as u8);
+			for (mask, action) in [(input.use_primary, Action::Primary), (input.use_secondary, Action::Secondary)] {
+				if !mask.contains(category) {
+					continue;
+				}
+				let Some((character, has_body)) = acting_character(world, input.player) else {
+					continue;
+				};
+				activate(world, definitions, character, Use::Category(category), action, has_body, None, out);
 			}
-			let Some((character, has_body)) = acting_character(world, input.player) else {
-				continue;
-			};
-			activate(world, definitions, character, action, has_body, None, out);
 		}
 	}
 }
 
-/// AI attacks: equip the chosen weapon, then use it aimed at the target's torso.
+/// AI attacks: use the chosen weapon (any held accessory, whatever its category) aimed at
+/// the target's torso.
 fn apply_ai_actions(
 	world: &mut World,
 	definitions: &Definitions,
@@ -569,28 +566,42 @@ fn apply_ai_actions(
 			.and_then(|b| world.body(b))
 			.map(|b| Vector3::new(b.pose.x, b.pose.y, b.pose.z + combat::TORSO_HEIGHT));
 		let Some(target) = target else { continue };
-		let Some(record) = world.character_mut(character) else { continue };
-		if let Err(e) = accessories::equip(record, definitions, request.accessory) {
-			out.summary.errors.push((character, e));
-			continue;
-		}
+		let Some(record) = world.character(character) else { continue };
 		let has_body = record.body.is_some();
-		activate(world, definitions, character, Action::Primary, has_body, Some(target), out);
+		let using = Use::Held(request.accessory);
+		activate(world, definitions, character, using, Action::Primary, has_body, Some(target), out);
 	}
 }
 
-/// Use `character`'s equipped effect for `action`; a used attack is dispatched along
-/// the body's look, or at `target` when given (AI).
+/// What an activation uses.
+#[derive(Clone, Copy)]
+enum Use {
+	/// A player's category button: the category's active accessory.
+	Category(ActionCategoryId),
+	/// A specific held accessory (AI).
+	Held(AccessoryId),
+}
+
+/// Use an accessory's effect for `action`; a used attack is dispatched along the body's
+/// look, or at `target` when given (AI).
+#[allow(clippy::too_many_arguments)]
 fn activate(
 	world: &mut World,
 	definitions: &Definitions,
 	character: CharacterId,
+	using: Use,
 	action: Action,
 	has_body: bool,
 	target: Option<Vector3>,
 	out: &mut ActivationOut,
 ) {
-	let outcome = match accessories::use_ability(world, definitions, character, action, has_body) {
+	let used = match using {
+		Use::Category(category) => {
+			accessories::use_category_ability(world, definitions, character, category, action, has_body)
+		}
+		Use::Held(accessory) => accessories::use_held_accessory(world, definitions, character, accessory, action, has_body),
+	};
+	let outcome = match used {
 		Ok(outcome) => outcome,
 		Err(e) => {
 			out.summary.errors.push((character, e));
@@ -747,7 +758,11 @@ fn command_for(
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use mythic_definitions::action_categories::CategoryMask;
 	use mythic_definitions::shipped_documents;
+
+	const MELEE: ActionCategoryId = ActionCategoryId(0);
+	const MOBILITY: ActionCategoryId = ActionCategoryId(2);
 	use mythic_ids::PlayerId;
 	use mythic_characters::lifecycle::{create_ai_controller, create_character, create_player, spawn_body};
 	use mythic_math::Vector2;
@@ -808,9 +823,8 @@ mod tests {
 			player,
 			move_local: Vector2::new(0.0, 1.0),
 			jump: false,
-			use_primary: false,
-			use_secondary: false,
-			select_slot: None,
+			use_primary: CategoryMask::NONE,
+			use_secondary: CategoryMask::NONE,
 		}
 	}
 
@@ -885,9 +899,8 @@ mod tests {
 			player: f.player,
 			move_local: Vector2::new(1.0, 0.0),
 			jump: false,
-			use_primary: false,
-			use_secondary: false,
-			select_slot: None,
+			use_primary: CategoryMask::NONE,
+			use_secondary: CategoryMask::NONE,
 		}];
 		f.sim.step(&StepInput {
 			dt: DT,
@@ -930,8 +943,7 @@ mod tests {
 	fn primary_use_hastes_the_body_on_the_same_step_and_expires() {
 		let mut f = fixture();
 		let mut input = forward(f.player);
-		input.use_primary = true;
-		input.select_slot = Some(2); // dash
+		input.use_primary = CategoryMask::of(&[MOBILITY]);
 		let summary = f.sim.step(&StepInput {
 			dt: 0.5,
 			player_inputs: &[input],
@@ -966,7 +978,7 @@ mod tests {
 		// Hand the player's body to the AI; the player's character has no body to act with.
 		possess(&mut f.sim.world, f.ai, f.player_body).unwrap();
 		let mut input = forward(f.player);
-		input.use_primary = true;
+		input.use_primary = CategoryMask::of(&[MELEE]);
 		let summary = f.sim.step(&StepInput {
 			dt: DT,
 			player_inputs: &[input],

@@ -4,8 +4,7 @@
             "id": "player",
             "faction": "player",
             "resources": { "gold": 0.0 },
-            "slots": ["sword", "missile_wand", "dash"],
-            "accessories": ["stamina_regen"]
+            "accessories": ["stamina_regen", "sword", "missile_wand", "dash"]
         },
         {
             "id": "wanderer",

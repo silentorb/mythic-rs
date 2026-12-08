@@ -1,5 +1,6 @@
 //! What a controller wants its body to do this step.
 
+use mythic_definitions::action_categories::CategoryMask;
 use mythic_ids::PlayerId;
 use mythic_math::Vector2;
 use mythic_world::ControllerKind;
@@ -23,13 +24,11 @@ pub struct PlayerInput {
 	pub move_local: Vector2,
 	/// Jump was pressed this step (edge, not held).
 	pub jump: bool,
-	/// Primary action pressed or held this step; activates `primary` accessory effects
-	/// (held, it reactivates the step its cooldown ends).
-	pub use_primary: bool,
-	/// Secondary action pressed or held this step; activates `secondary` accessory effects.
-	pub use_secondary: bool,
-	/// Quick slot (0-based) selected this step (edge), if any.
-	pub select_slot: Option<usize>,
+	/// Action categories whose primary button is pressed or held this step: each uses its
+	/// active accessory's `primary` effect (held, it reactivates the step its cooldown ends).
+	pub use_primary: CategoryMask,
+	/// Action categories whose secondary button is pressed or held: `secondary` effects.
+	pub use_secondary: CategoryMask,
 }
 
 /// Resolve a controller's intent. Pure. AI intents come from steering
@@ -62,17 +61,15 @@ mod tests {
 				player: PlayerId(2),
 				move_local: Vector2::new(1.0, 0.0),
 				jump: false,
-				use_primary: false,
-				use_secondary: false,
-				select_slot: None,
+				use_primary: CategoryMask::NONE,
+				use_secondary: CategoryMask::NONE,
 			},
 			PlayerInput {
 				player: PlayerId(1),
 				move_local: Vector2::new(0.0, 1.0),
 				jump: true,
-				use_primary: false,
-				use_secondary: false,
-				select_slot: None,
+				use_primary: CategoryMask::NONE,
+				use_secondary: CategoryMask::NONE,
 			},
 		];
 		let intent = resolve(&ControllerKind::Player(PlayerId(1)), &inputs, None);

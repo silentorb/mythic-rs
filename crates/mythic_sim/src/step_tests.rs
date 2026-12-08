@@ -3,6 +3,7 @@
 
 use mythic_combat::life::{CORPSE_LIFETIME, PLAYER_RESPAWN_DELAY};
 use mythic_ai::Goal;
+use mythic_definitions::action_categories::{ActionCategoryId, CategoryMask};
 use mythic_definitions::damage_types::{damage_type_id, DamageParts};
 use mythic_definitions::shipped_documents;
 use mythic_world::events::{ActivationKind, SimEvent};
@@ -20,6 +21,11 @@ use mythic_nav::NavBuildConfig;
 use mythic_resourceful::resource_value;
 
 const DT: f32 = 1.0 / 60.0;
+
+/// The fixture's action categories, in declaration order.
+const MELEE: ActionCategoryId = ActionCategoryId(0);
+const RANGED: ActionCategoryId = ActionCategoryId(1);
+const MOBILITY: ActionCategoryId = ActionCategoryId(2);
 const CAPSULE_RADIUS: f32 = 0.35;
 const CAPSULE_HEIGHT: f32 = 1.8;
 
@@ -80,9 +86,8 @@ impl Arena {
 			player: self.player,
 			move_local: Vector2::ZERO,
 			jump: false,
-			use_primary: false,
-			use_secondary: false,
-			select_slot: None,
+			use_primary: CategoryMask::NONE,
+			use_secondary: CategoryMask::NONE,
 		}
 	}
 
@@ -250,15 +255,14 @@ fn skills_scale_attack_damage_at_dispatch() {
 	let mut a = skilled_arena();
 	let (monster, _) = a.spawn("wanderer", 0.0, 1.5, false);
 	let mut swing = a.input();
-	swing.use_primary = true;
+	swing.use_primary = CategoryMask::of(&[MELEE]);
 	a.step(Some(swing), false);
 	a.step(None, false);
 	// Sword 25 × 1.3.
 	assert!((a.health(monster) - 67.5).abs() < 1e-9, "{}", a.health(monster));
 	// The missile wand's 20 launches as 26 and keeps it in flight.
 	let mut wand = a.input();
-	wand.select_slot = Some(1);
-	wand.use_primary = true;
+	wand.use_primary = CategoryMask::of(&[RANGED]);
 	a.step(Some(wand), false);
 	let missile = a.sim.world.missiles.last().expect("a missile in flight");
 	assert!((missile.damages.total() - 26.0).abs() < 1e-9);
@@ -270,11 +274,11 @@ fn sword_swing_damages_an_enemy_in_front_next_step() {
 	// Idle (uncontrolled) monster 1.5 m ahead (+Y); the hero faces +Y.
 	let (monster, _) = a.spawn("wanderer", 0.0, 1.5, false);
 	let mut swing = a.input();
-	swing.use_primary = true;
+	swing.use_primary = CategoryMask::of(&[MELEE]);
 	let events = a.step(Some(swing), false);
 	assert!(events.contains(&SimEvent::Activated {
 		character: a.hero,
-		accessory: a.sim.world.character(a.hero).unwrap().slots[0].unwrap(),
+		accessory: a.sim.world.character(a.hero).unwrap().accessories[1].id, // the sword
 		kind: ActivationKind::Melee,
 	}));
 	assert_eq!(a.sim.queries().len(), 1);
@@ -305,7 +309,7 @@ fn sword_slash_strikes_across_its_arc_but_not_beside_or_behind() {
 	let (behind, _) = a.spawn("wanderer", 0.0, -1.5, false);
 	let (far, _) = a.spawn("wanderer", 0.0, 2.6, false);
 	let mut swing = a.input();
-	swing.use_primary = true;
+	swing.use_primary = CategoryMask::of(&[MELEE]);
 	a.step(Some(swing), false);
 	a.step(None, false);
 	assert_eq!(a.health(left), 75.0);
@@ -320,7 +324,7 @@ fn held_primary_reactivates_as_soon_as_the_cooldown_ends() {
 	let mut a = arena();
 	let (monster, _) = a.spawn("wanderer", 0.0, 1.5, false);
 	let mut hold = a.input();
-	hold.use_primary = true;
+	hold.use_primary = CategoryMask::of(&[MELEE]);
 	// Held every step for 1.1 s: swings at 0, 0.5 and 1.0 s (0.5 s cooldown).
 	let mut swings = 0;
 	for _ in 0..(1.1 / DT).round() as u32 {
@@ -347,7 +351,7 @@ fn sword_hit_wounds_on_the_torso_facing_the_attacker() {
 	let mut a = arena();
 	let (monster, _) = a.spawn("wanderer", 0.0, 1.5, false);
 	let mut swing = a.input();
-	swing.use_primary = true;
+	swing.use_primary = CategoryMask::of(&[MELEE]);
 	a.step(Some(swing), false);
 	let events = a.step(None, false);
 	let wounds = wounds(&events, monster);
@@ -363,8 +367,7 @@ fn missile_hit_wounds_at_the_impact_along_its_flight() {
 	let mut a = arena();
 	let (monster, _) = a.spawn("wanderer", 0.0, 10.0, false);
 	let mut shoot = a.input();
-	shoot.select_slot = Some(1); // missile wand
-	shoot.use_primary = true;
+	shoot.use_primary = CategoryMask::of(&[RANGED]);
 	a.step(Some(shoot), false);
 	let events = a.run(0.6, false);
 	let impact = events.iter().find_map(|e| match *e {
@@ -394,7 +397,7 @@ fn sword_misses_an_enemy_behind() {
 	let mut a = arena();
 	let (monster, _) = a.spawn("wanderer", 0.0, -1.5, false);
 	let mut swing = a.input();
-	swing.use_primary = true;
+	swing.use_primary = CategoryMask::of(&[MELEE]);
 	a.step(Some(swing), false);
 	a.step(None, false);
 	assert_eq!(a.health(monster), 100.0);
@@ -405,8 +408,7 @@ fn missiles_fly_hit_and_kill() {
 	let mut a = arena();
 	let (monster, monster_body) = a.spawn("wanderer", 0.0, 10.0, false);
 	let mut shoot = a.input();
-	shoot.select_slot = Some(1); // missile wand
-	shoot.use_primary = true;
+	shoot.use_primary = CategoryMask::of(&[RANGED]);
 	let events = a.step(Some(shoot), false);
 	assert!(events.iter().any(|e| matches!(e, SimEvent::Activated { kind: ActivationKind::Missile, .. })));
 	assert_eq!(a.sim.missiles().len(), 1);
@@ -419,7 +421,7 @@ fn missiles_fly_hit_and_kill() {
 	let mut kill_events = Vec::new();
 	for _ in 0..4 {
 		let mut shot = a.input();
-		shot.use_primary = true;
+		shot.use_primary = CategoryMask::of(&[RANGED]);
 		kill_events.extend(a.step(Some(shot), false));
 		kill_events.extend(a.run(0.6, false));
 	}
@@ -438,8 +440,7 @@ fn walls_stop_missiles_without_damage() {
 	a.wall = Some(5.0);
 	let (monster, _) = a.spawn("wanderer", 0.0, 10.0, false);
 	let mut shoot = a.input();
-	shoot.select_slot = Some(1);
-	shoot.use_primary = true;
+	shoot.use_primary = CategoryMask::of(&[RANGED]);
 	a.step(Some(shoot), false);
 	let events = a.run(1.0, false);
 	assert!(a.sim.missiles().is_empty());
@@ -455,8 +456,7 @@ fn walls_stop_missiles_without_damage() {
 fn unanswered_missiles_expire_at_their_range() {
 	let mut a = arena();
 	let mut shoot = a.input();
-	shoot.select_slot = Some(1);
-	shoot.use_primary = true;
+	shoot.use_primary = CategoryMask::of(&[RANGED]);
 	a.sim.step(&StepInput {
 		dt: DT,
 		player_inputs: &[shoot],
@@ -513,7 +513,7 @@ fn dead_player_idles_then_respawns_at_spawn() {
 	// A corpse ignores input: no movement, no attacks.
 	let mut input = a.input();
 	input.move_local = Vector2::new(0.0, 1.0);
-	input.use_primary = true;
+	input.use_primary = CategoryMask::of(&[MELEE]);
 	let events = a.step(Some(input), false);
 	assert_eq!(a.sim.commands()[0].velocity.y, 0.0);
 	assert!(!events.iter().any(|e| matches!(e, SimEvent::Activated { .. })));
@@ -591,28 +591,34 @@ fn each_player_respawns_at_its_own_spawn() {
 }
 
 #[test]
-fn player_view_shows_slots_and_cooldowns() {
+fn player_view_shows_categories_wielded_and_cooldowns() {
 	let mut a = arena();
 	let defs = a.sim.definitions.clone().unwrap();
 	let view = a.sim.player_view(a.player).unwrap();
 	let name = |d: Option<usize>| d.map(|i| defs.accessories[i].id.as_str());
-	assert_eq!(view.selected_slot, Some(0));
-	assert_eq!(name(view.equipped), Some("sword"));
+	assert_eq!(view.category_count, 3);
 	assert_eq!(
-		view.slots.map(|s| name(s.definition)),
-		[Some("sword"), Some("missile_wand"), Some("dash"), None]
+		view.categories[..3].iter().map(|c| name(c.definition)).collect::<Vec<_>>(),
+		vec![Some("sword"), Some("missile_wand"), Some("dash")]
 	);
+	assert_eq!(name(view.wielded), Some("sword"), "the first category before any use");
 	assert_eq!((view.health, view.health_max, view.stamina_max), (100.0, 100.0, 100.0));
 	let mut dash = a.input();
-	dash.select_slot = Some(2);
-	dash.use_primary = true;
+	dash.use_primary = CategoryMask::of(&[MOBILITY]);
 	a.step(Some(dash), false);
 	let view = a.sim.player_view(a.player).unwrap();
-	assert_eq!(view.selected_slot, Some(2));
+	assert_eq!(name(view.wielded), Some("dash"));
 	assert_eq!(view.stamina, 70.0);
 	// One 1/60 s step of the 5 s cooldown has not elapsed yet (cooldowns tick before use).
-	assert_eq!(view.slots[2].cooldown, 1.0);
-	assert_eq!(view.slots[0].cooldown, 0.0);
+	assert_eq!(view.categories[2].cooldown, 1.0);
+	assert_eq!(view.categories[0].cooldown, 0.0);
+	// Two categories in one step both fire, in category order.
+	let mut both = a.input();
+	both.use_primary = CategoryMask::of(&[RANGED, MELEE]);
+	a.step(Some(both), false);
+	let view = a.sim.player_view(a.player).unwrap();
+	assert_eq!(name(view.wielded), Some("missile_wand"));
+	assert!(view.categories[0].cooldown > 0.0 && view.categories[1].cooldown > 0.0);
 	assert!(a.sim.player_view(PlayerId(9)).is_none());
 }
 

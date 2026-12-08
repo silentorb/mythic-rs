@@ -11,7 +11,7 @@ pub mod events;
 
 use mythic_ai::Intellect;
 use mythic_definitions::damage_types::DamageParts;
-use mythic_definitions::SLOT_COUNT;
+use mythic_definitions::action_categories::ActionCategoryId;
 use mythic_factions::FactionId;
 use mythic_ids::{AccessoryId, BodyId, CharacterId, ControllerId, IdCounters, MissileId, PlayerId};
 use mythic_math::Vector3;
@@ -69,14 +69,12 @@ pub struct Character {
 	pub modifiers: Vec<Modifier>,
 	/// Faction, initially from the definition; `None` is unaligned.
 	pub faction: Option<FactionId>,
-	/// Player quick slots (keys 1–4 / D-pad); each holds an accessory instance.
-	pub slots: [Option<AccessoryId>; SLOT_COUNT],
-	/// The wielded accessory: `primary`/`secondary` use its effects.
-	pub equipped: Option<AccessoryId>,
+	/// The action category used most recently (presentation: the wielded accessory is
+	/// that category's active one). `None` until the first category use.
+	pub last_used_category: Option<ActionCategoryId>,
 	pub life: Life,
 }
 
-/// Number of player quick slots.
 /// Alive, or dead with the timers that follow death (see `combat::life`).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Life {

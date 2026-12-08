@@ -29,20 +29,21 @@ typedef struct MythicPose {
 } MythicPose;
 
 #define MYTHIC_BUTTON_JUMP 1u
-#define MYTHIC_BUTTON_USE_PRIMARY 2u   /* activates primary accessory effects (held: whenever ready) */
-#define MYTHIC_BUTTON_USE_SECONDARY 4u /* activates secondary accessory effects (held: whenever ready) */
 #define MYTHIC_BODY_ON_FLOOR 1u
-#define MYTHIC_SLOT_COUNT 4
+#define MYTHIC_MAX_ACTION_CATEGORIES 8
 
 /* One human player's input for a step. move_x right, move_y forward, length <= 1.
  * Mouse/stick look is applied on the client and arrives via body reports.
- * Use buttons act on the equipped accessory. */
+ * Category buttons use the category's active accessory (the first held in it):
+ * bit i = action category i (mythic_sim_action_category_id), pressed or held this step
+ * (held: whenever ready). */
 typedef struct MythicPlayerInput {
 	uint32_t player_id;
 	float move_x;
 	float move_y;
-	uint32_t buttons; /* MYTHIC_BUTTON_* (jump: pressed this step; uses: pressed or held) */
-	uint32_t select_slot; /* quick slot selected this step: 1..MYTHIC_SLOT_COUNT, 0 = none */
+	uint32_t buttons; /* MYTHIC_BUTTON_* (jump: pressed this step) */
+	uint32_t use_primary_categories; /* primary effects */
+	uint32_t use_secondary_categories; /* secondary effects */
 } MythicPlayerInput;
 
 /* Client -> sim: body state after the previous move_and_slide. */
@@ -140,10 +141,10 @@ typedef struct MythicMissileView {
 	float vel_x, vel_y, vel_z;
 } MythicMissileView;
 
-typedef struct MythicSlotView {
-	int32_t definition; /* accessory definition index, -1 = empty */
+typedef struct MythicCategoryView {
+	int32_t definition; /* the category's active accessory definition index, -1 = none held */
 	float cooldown; /* remaining fraction, 0 = ready */
-} MythicSlotView;
+} MythicCategoryView;
 
 typedef struct MythicPlayerView {
 	uint32_t character_id; /* 0 = no character */
@@ -153,9 +154,9 @@ typedef struct MythicPlayerView {
 	float stamina;
 	float stamina_max;
 	float respawn_in; /* seconds while dead */
-	int32_t selected_slot; /* 0-based, -1 = none */
-	int32_t equipped_definition; /* -1 = none */
-	MythicSlotView slots[MYTHIC_SLOT_COUNT];
+	MythicCategoryView categories[MYTHIC_MAX_ACTION_CATEGORIES]; /* declaration order */
+	uint32_t category_count; /* categories used */
+	int32_t wielded_definition; /* the last used category's active accessory, -1 = none */
 } MythicPlayerView;
 
 typedef struct MythicBodyView {
@@ -205,6 +206,9 @@ MythicStatus mythic_sim_player_view(const MythicSim *sim, uint32_t player_id, My
 MythicStatus mythic_sim_body_view(const MythicSim *sim, uint32_t body_id, MythicBodyView *out_view);
 /* Accessory definition id ("sword") for a view's definition index; NULL if out of range. */
 const char *mythic_sim_accessory_definition_id(const MythicSim *sim, int32_t index);
+/* Action categories (the game's action buttons, in order); 0 / NULL before definitions load. */
+uint32_t mythic_sim_action_category_count(const MythicSim *sim);
+const char *mythic_sim_action_category_id(const MythicSim *sim, uint32_t index);
 /* Damage type id ("fire") for a DAMAGED event's detail; NULL for MYTHIC_DAMAGE_UNTYPED or out of range. */
 const char *mythic_sim_damage_type_id(const MythicSim *sim, uint32_t index);
 /* Sourceless, untyped damage (no resistance applies), applied at the start of the next step (debug/automation). */
@@ -224,8 +228,8 @@ MythicStatus mythic_sim_snapshot(
 
 /* Creates a player and its own player controller (no body yet). */
 MythicStatus mythic_sim_create_player(MythicSim *sim, uint32_t *out_player_id, uint32_t *out_controller_id);
-/* Game data documents (JSON), named "stats" / "damage_types" / "skills" / "accessories" / "factions" /
- * "characters" (all required; the game supplies the bytes). */
+/* Game data documents (JSON), named "stats" / "damage_types" / "skills" / "action_categories" /
+ * "accessories" / "factions" / "characters" (all required; the game supplies the bytes). */
 typedef struct MythicDataDocument {
 	const char *name;
 	const uint8_t *bytes;
