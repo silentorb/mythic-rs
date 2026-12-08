@@ -5,6 +5,7 @@
 
 use crate::accessories::{accessory_index, parse_accessories, AccessoryDefinition, ACCESSORIES_DOCUMENT};
 use crate::damage_types::{parse_damage_types, DamageTypeDefinition, DAMAGE_TYPES_DOCUMENT};
+use crate::skills::{parse_skills, SkillsDefinition, SKILLS_DOCUMENT};
 use mythic_factions::{faction_id, parse_factions, FactionId, Factions, FACTIONS_DOCUMENT};
 use mythic_resourceful::{
 	build_registry, new_stat_block, stat_id, StatDefinitionInput, StatId, StatKind, StatKindInput,
@@ -12,6 +13,7 @@ use mythic_resourceful::{
 };
 pub mod accessories;
 pub mod damage_types;
+pub mod skills;
 
 use mythic_ai::AiProfile;
 use mythic_data::{definition_error, find_document, DataDocument, DefinitionError};
@@ -62,6 +64,8 @@ pub struct Definitions {
 	pub stats: StatRegistry,
 	/// `DamageTypeId` indexes this.
 	pub damage_types: Vec<DamageTypeDefinition>,
+	/// Which attributes are skills, and how effects' skills scale them.
+	pub skills: SkillsDefinition,
 	pub accessories: Vec<AccessoryDefinition>,
 	pub characters: Vec<CharacterDefinition>,
 	pub factions: Factions,
@@ -304,8 +308,15 @@ fn parse_characters(
 /// Parse and validate a complete definition set. Unknown document names are rejected.
 pub fn load_definitions(documents: &[DataDocument]) -> Result<Definitions, DefinitionError> {
 	for doc in documents {
-		if ![STATS_DOCUMENT, DAMAGE_TYPES_DOCUMENT, ACCESSORIES_DOCUMENT, FACTIONS_DOCUMENT, CHARACTERS_DOCUMENT]
-			.contains(&doc.name)
+		if ![
+			STATS_DOCUMENT,
+			DAMAGE_TYPES_DOCUMENT,
+			SKILLS_DOCUMENT,
+			ACCESSORIES_DOCUMENT,
+			FACTIONS_DOCUMENT,
+			CHARACTERS_DOCUMENT,
+		]
+		.contains(&doc.name)
 		{
 			return Err(error(doc.name, "unknown document"));
 		}
@@ -313,13 +324,16 @@ pub fn load_definitions(documents: &[DataDocument]) -> Result<Definitions, Defin
 	let stats = parse_stats(find_document(documents, STATS_DOCUMENT)?)?;
 	let core = core_stats(&stats)?;
 	let damage_types = parse_damage_types(find_document(documents, DAMAGE_TYPES_DOCUMENT)?, &stats)?;
-	let accessories = parse_accessories(find_document(documents, ACCESSORIES_DOCUMENT)?, &stats, &damage_types)?;
+	let skills = parse_skills(find_document(documents, SKILLS_DOCUMENT)?, &stats)?;
+	let accessories =
+		parse_accessories(find_document(documents, ACCESSORIES_DOCUMENT)?, &stats, &damage_types, &skills)?;
 	let factions = parse_factions(find_document(documents, FACTIONS_DOCUMENT)?)?;
 	let characters =
 		parse_characters(find_document(documents, CHARACTERS_DOCUMENT)?, &stats, &accessories, &factions)?;
 	Ok(Definitions {
 		stats,
 		damage_types,
+		skills,
 		accessories,
 		characters,
 		factions,
@@ -335,7 +349,7 @@ pub fn shipped_definitions() -> Definitions {
 }
 
 #[cfg(any(test, feature = "fixtures"))]
-pub fn shipped_documents() -> [DataDocument<'static>; 5] {
+pub fn shipped_documents() -> [DataDocument<'static>; 6] {
 	[
 		DataDocument {
 			name: STATS_DOCUMENT,
@@ -344,6 +358,10 @@ pub fn shipped_documents() -> [DataDocument<'static>; 5] {
 		DataDocument {
 			name: DAMAGE_TYPES_DOCUMENT,
 			bytes: include_bytes!("../fixtures/marloth/damage_types.json"),
+		},
+		DataDocument {
+			name: SKILLS_DOCUMENT,
+			bytes: include_bytes!("../fixtures/marloth/skills.json"),
 		},
 		DataDocument {
 			name: ACCESSORIES_DOCUMENT,
@@ -371,6 +389,9 @@ mod tests {
 		{"key": "strafe_speed", "kind": "attribute", "default": 1.0},
 		{"key": "backward_speed", "kind": "attribute", "default": 1.0},
 		{"key": "armor", "kind": "attribute"},
+		{"key": "sk_a", "kind": "attribute"},
+		{"key": "sk_b", "kind": "attribute"},
+		{"key": "sk_plain", "kind": "attribute"},
 		{"key": "hp_max", "kind": "attribute", "default": 10.0},
 		{"key": "hp", "kind": "resource", "max": "hp_max"},
 		{"key": "health", "kind": "resource", "max": "hp_max"}
@@ -386,6 +407,10 @@ mod tests {
 		load_with_accessories(stats, r#"{"accessories": []}"#, characters)
 	}
 
+	/// Skills for `MIN_STATS`: `sk_a` and `sk_b` (Kotlin's rule).
+	const MIN_SKILLS: &str = r#"{"skills": [{"id": "sk_a"}, {"id": "sk_b"}],
+		"scaling": {"base_percent": 70, "percent_per_level": 30, "combine": "mean_plus_lowest"}}"#;
+
 	fn load_with_accessories(stats: &str, accessories: &str, characters: &str) -> Result<Definitions, DefinitionError> {
 		load_all(stats, MIN_DAMAGE_TYPES, accessories, characters)
 	}
@@ -393,6 +418,16 @@ mod tests {
 	fn load_all(
 		stats: &str,
 		damage_types: &str,
+		accessories: &str,
+		characters: &str,
+	) -> Result<Definitions, DefinitionError> {
+		load_full(stats, damage_types, MIN_SKILLS, accessories, characters)
+	}
+
+	fn load_full(
+		stats: &str,
+		damage_types: &str,
+		skills: &str,
 		accessories: &str,
 		characters: &str,
 	) -> Result<Definitions, DefinitionError> {
@@ -404,6 +439,10 @@ mod tests {
 			DataDocument {
 				name: DAMAGE_TYPES_DOCUMENT,
 				bytes: damage_types.as_bytes(),
+			},
+			DataDocument {
+				name: SKILLS_DOCUMENT,
+				bytes: skills.as_bytes(),
 			},
 			DataDocument {
 				name: ACCESSORIES_DOCUMENT,
@@ -603,6 +642,68 @@ mod tests {
 	}
 
 	#[test]
+	fn skills_load_and_scale_by_their_rule() {
+		let defs = load_with_accessories(
+			MIN_STATS,
+			r#"{"accessories": [{"id": "s", "effects": [{"trigger": "primary", "kind": "melee",
+				"damages": [{"type": "physical", "amount": 10}], "range": 1, "skills": ["sk_b", "sk_a"]}]}]}"#,
+			r#"{"characters": []}"#,
+		)
+		.unwrap();
+		let a = stat_id(&defs.stats, "sk_a").unwrap();
+		let b = stat_id(&defs.stats, "sk_b").unwrap();
+		assert_eq!(defs.skills.skills, vec![a, b]);
+		assert_eq!(defs.skills.scaling.combine, skills::SkillCombine::MeanPlusLowest);
+		assert_eq!(defs.accessories[0].effects[0].skills, vec![b, a]);
+		// Without `scaling`, skills are the identity.
+		let plain = load_full(MIN_STATS, MIN_DAMAGE_TYPES, r#"{"skills": [{"id": "sk_a"}]}"#, r#"{"accessories": []}"#, r#"{"characters": []}"#)
+			.unwrap();
+		assert_eq!(plain.skills.scaling, skills::SkillScaling::default());
+		assert!(load_full(MIN_STATS, MIN_DAMAGE_TYPES, r#"{"skills": []}"#, r#"{"accessories": []}"#, r#"{"characters": []}"#)
+			.is_ok());
+	}
+
+	#[test]
+	fn invalid_skills_fail_with_context() {
+		let doc = |body: &str| {
+			err_message(load_full(MIN_STATS, MIN_DAMAGE_TYPES, body, r#"{"accessories": []}"#, r#"{"characters": []}"#))
+		};
+		assert!(doc(r#"{"skills": [{"id": "nope"}]}"#).contains("skill 'nope' is not a stat"));
+		assert!(doc(r#"{"skills": [{"id": "hp"}]}"#).contains("skill 'hp' is not an attribute"));
+		assert!(doc(r#"{"skills": [{"id": "sk_a"}, {"id": "sk_a"}]}"#).contains("duplicate skill 'sk_a'"));
+		assert!(doc(r#"{"skills": [], "scaling": {"combine": "median"}}"#).contains("unknown combine 'median'"));
+		assert!(doc(r#"{"skills": [], "scaling": {"base": 1}}"#).starts_with("skills:"));
+		assert!(doc(r#"{"skills": [], "scaling": {"base_percent": 1e999}}"#).starts_with("skills:"));
+		let chars = r#"{"characters": []}"#;
+		let one = |effect: &str| {
+			err_message(load_with_accessories(
+				MIN_STATS,
+				&format!(r#"{{"accessories": [{{"id": "a", "effects": [{effect}]}}]}}"#),
+				chars,
+			))
+		};
+		let melee = r#""trigger": "primary", "kind": "melee", "damages": [{"type": "physical", "amount": 1}], "range": 1"#;
+		assert!(one(&format!(r#"{{{melee}, "skills": ["sk_plain"]}}"#)).contains("unknown skill 'sk_plain'"));
+		assert!(one(&format!(r#"{{{melee}, "skills": ["sk_a", "sk_a"]}}"#)).contains("skill 'sk_a' listed more than once"));
+		assert!(one(r#"{"trigger": "passive", "kind": "modifier", "stat": "armor", "op": "add", "amount": 1, "skills": ["sk_a"]}"#)
+			.contains("kind 'modifier' has nothing for skills to scale"));
+		assert!(one(r#"{"trigger": "tick", "kind": "resource_rate", "resource": "hp", "per_second": 1, "skills": ["sk_a"]}"#)
+			.contains("kind 'resource_rate' has nothing for skills to scale"));
+		assert!(one(r#"{"trigger": "primary", "kind": "add_accessory", "accessory": "a", "skills": ["sk_a"]}"#)
+			.contains("kind 'add_accessory' has nothing for skills to scale"));
+		// Timed add_accessory and modify_resource can be scaled.
+		assert!(load_with_accessories(
+			MIN_STATS,
+			r#"{"accessories": [{"id": "a", "effects": [
+				{"trigger": "primary", "kind": "add_accessory", "accessory": "a", "duration": 2, "skills": ["sk_a"]},
+				{"trigger": "secondary", "kind": "modify_resource", "resource": "hp", "amount": 3, "skills": ["sk_b"]}
+			]}]}"#,
+			chars
+		)
+		.is_ok());
+	}
+
+	#[test]
 	fn slots_are_validated() {
 		let accessories = r#"{"accessories": [
 			{"id": "w", "effects": [{"trigger": "primary", "kind": "melee", "damages": [{"type": "physical", "amount": 1}], "range": 1}]},
@@ -653,6 +754,17 @@ mod tests {
 			load_definitions(&only_stats).unwrap_err(),
 			error(DAMAGE_TYPES_DOCUMENT, "document missing")
 		);
+		let no_skills = [
+			DataDocument {
+				name: STATS_DOCUMENT,
+				bytes: MIN_STATS.as_bytes(),
+			},
+			DataDocument {
+				name: DAMAGE_TYPES_DOCUMENT,
+				bytes: MIN_DAMAGE_TYPES.as_bytes(),
+			},
+		];
+		assert_eq!(load_definitions(&no_skills).unwrap_err(), error(SKILLS_DOCUMENT, "document missing"));
 		let unknown = [DataDocument {
 			name: "items",
 			bytes: b"{}",

@@ -33,8 +33,12 @@ struct Arena {
 }
 
 fn arena() -> Arena {
+	arena_with(&shipped_documents())
+}
+
+fn arena_with(documents: &[mythic_data::DataDocument]) -> Arena {
 	let mut sim = Sim::new();
-	sim.load_definitions(&shipped_documents()).unwrap();
+	sim.load_definitions(documents).unwrap();
 	let defs = sim.definitions.clone().unwrap();
 	let w = &mut sim.world;
 	let (player, controller) = create_player(w);
@@ -195,6 +199,69 @@ impl Arena {
 
 fn died(events: &[SimEvent], character: CharacterId) -> bool {
 	events.iter().any(|e| matches!(e, SimEvent::Died { character: c, .. } if *c == character))
+}
+
+/// The fixture with a `melee` skill (Kotlin's rule: 70% + 30% per level) on every melee and
+/// missile attack, and the player at melee 2 (×1.3).
+fn skilled_arena() -> Arena {
+	let fixture = shipped_documents();
+	let text = |name: &str| {
+		let doc = fixture.iter().find(|d| d.name == name).unwrap();
+		std::str::from_utf8(doc.bytes).unwrap().to_string()
+	};
+	let stats = text("stats").replacen(
+		"\"stats\": [",
+		r#""stats": [ { "key": "melee", "kind": "attribute" },"#,
+		1,
+	);
+	let skills = r#"{"skills": [{"id": "melee"}],
+		"scaling": {"base_percent": 70, "percent_per_level": 30, "combine": "mean_plus_lowest"}}"#
+		.to_string();
+	let accessories = text("accessories")
+		.replace(r#""kind": "melee","#, r#""kind": "melee", "skills": ["melee"],"#)
+		.replace(r#""kind": "missile","#, r#""kind": "missile", "skills": ["melee"],"#);
+	let characters = text("characters").replacen(r#""id": "player","#, r#""id": "player", "stats": { "melee": 2 },"#, 1);
+	assert!(accessories.contains(r#""skills": ["melee"]"#) && characters.contains(r#""melee": 2"#));
+	let owned: Vec<(&str, String)> = fixture
+		.iter()
+		.map(|d| {
+			let body = match d.name {
+				"stats" => stats.clone(),
+				"skills" => skills.clone(),
+				"accessories" => accessories.clone(),
+				"characters" => characters.clone(),
+				_ => text(d.name),
+			};
+			(d.name, body)
+		})
+		.collect();
+	let documents: Vec<mythic_data::DataDocument> = owned
+		.iter()
+		.map(|(name, body)| mythic_data::DataDocument {
+			name,
+			bytes: body.as_bytes(),
+		})
+		.collect();
+	arena_with(&documents)
+}
+
+#[test]
+fn skills_scale_attack_damage_at_dispatch() {
+	let mut a = skilled_arena();
+	let (monster, _) = a.spawn("wanderer", 0.0, 1.5, false);
+	let mut swing = a.input();
+	swing.use_primary = true;
+	a.step(Some(swing), false);
+	a.step(None, false);
+	// Sword 25 × 1.3.
+	assert!((a.health(monster) - 67.5).abs() < 1e-9, "{}", a.health(monster));
+	// The missile wand's 20 launches as 26 and keeps it in flight.
+	let mut wand = a.input();
+	wand.select_slot = Some(1);
+	wand.use_primary = true;
+	a.step(Some(wand), false);
+	let missile = a.sim.world.missiles.last().expect("a missile in flight");
+	assert!((missile.damages.total() - 26.0).abs() < 1e-9);
 }
 
 #[test]

@@ -87,6 +87,14 @@ impl DamageParts {
 		self.as_slice().iter()
 	}
 
+	/// Every part's amount multiplied by `factor` (skill scaling).
+	pub fn scaled(mut self, factor: f64) -> Self {
+		for part in &mut self.parts[..usize::from(self.len)] {
+			part.amount *= factor;
+		}
+		self
+	}
+
 	/// Sum of the parts before resistances.
 	pub fn total(&self) -> f64 {
 		self.iter().map(|p| p.amount).sum()

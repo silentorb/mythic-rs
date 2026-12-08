@@ -224,8 +224,8 @@ MythicStatus mythic_sim_snapshot(
 
 /* Creates a player and its own player controller (no body yet). */
 MythicStatus mythic_sim_create_player(MythicSim *sim, uint32_t *out_player_id, uint32_t *out_controller_id);
-/* Game data documents (JSON), named "stats" / "damage_types" / "accessories" / "factions" / "characters"
- * (all required; the game supplies the bytes). */
+/* Game data documents (JSON), named "stats" / "damage_types" / "skills" / "accessories" / "factions" /
+ * "characters" (all required; the game supplies the bytes). */
 typedef struct MythicDataDocument {
 	const char *name;
 	const uint8_t *bytes;

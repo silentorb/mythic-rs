@@ -5,6 +5,7 @@
 //! See docs/features/accessories.md.
 
 use crate::damage_types::{damage_type_id, DamagePart, DamageParts, DamageTypeDefinition, MAX_DAMAGE_PARTS};
+use crate::skills::SkillsDefinition;
 use mythic_data::DefinitionError;
 use mythic_resourceful::{stat_id, Cost, ModifierOp, StatId, StatKind, StatRegistry};
 use serde::Deserialize;
@@ -69,6 +70,10 @@ pub struct EffectDefinition {
 	pub cost: Vec<Cost>,
 	/// Seconds before the effect can be activated again (activated triggers only).
 	pub cooldown: f64,
+	/// Skills (attributes the `skills` document declares) whose holder's levels scale the
+	/// kind's damage, resource amount or duration ([`crate::skills::SkillScaling`]).
+	/// Empty: unscaled.
+	pub skills: Vec<StatId>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -141,6 +146,8 @@ struct RawEffect {
 	#[serde(default)]
 	cost: Vec<RawCost>,
 	cooldown: Option<f64>,
+	#[serde(default)]
+	skills: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -292,6 +299,7 @@ fn parse_effect(
 	raw: &RawEffect,
 	registry: &StatRegistry,
 	types: &[DamageTypeDefinition],
+	skills: &SkillsDefinition,
 	ids: &[String],
 ) -> Result<EffectDefinition, DefinitionError> {
 	let trigger = parse_trigger(&raw.trigger).ok_or_else(|| at.err(format!("unknown trigger '{}'", raw.trigger)))?;
@@ -401,12 +409,49 @@ fn parse_effect(
 		})
 		.collect::<Result<Vec<_>, DefinitionError>>()?;
 	let cooldown = non_negative(at, "cooldown", raw.cooldown.unwrap_or(0.0))?;
+	let effect_skills = parse_effect_skills(at, raw, &kind, registry, skills)?;
 	Ok(EffectDefinition {
 		trigger,
 		kind,
 		cost,
 		cooldown,
+		skills: effect_skills,
 	})
+}
+
+/// An effect's `skills`: declared skills, each once, on a kind with something to scale
+/// (attack damage, a resource amount, or a timed `add_accessory`'s duration).
+fn parse_effect_skills(
+	at: &Where,
+	raw: &RawEffect,
+	kind: &EffectKind,
+	registry: &StatRegistry,
+	skills: &SkillsDefinition,
+) -> Result<Vec<StatId>, DefinitionError> {
+	if raw.skills.is_empty() {
+		return Ok(Vec::new());
+	}
+	let scalable = matches!(
+		kind,
+		EffectKind::Melee { .. }
+			| EffectKind::Missile { .. }
+			| EffectKind::ModifyResource { .. }
+			| EffectKind::AddAccessory { duration: Some(_), .. }
+	);
+	if !scalable {
+		return Err(at.err(format!("kind '{}' has nothing for skills to scale", raw.kind)));
+	}
+	let mut list = Vec::with_capacity(raw.skills.len());
+	for key in &raw.skills {
+		let stat = stat_id(registry, key)
+			.filter(|&s| skills.is_skill(s))
+			.ok_or_else(|| at.err(format!("unknown skill '{key}'")))?;
+		if list.contains(&stat) {
+			return Err(at.err(format!("skill '{key}' listed more than once")));
+		}
+		list.push(stat);
+	}
+	Ok(list)
 }
 
 /// Reject cycles of addition-triggered `add_accessory` (adding would recurse forever).
@@ -448,6 +493,7 @@ pub fn parse_accessories(
 	bytes: &[u8],
 	registry: &StatRegistry,
 	types: &[DamageTypeDefinition],
+	skills: &SkillsDefinition,
 ) -> Result<Vec<AccessoryDefinition>, DefinitionError> {
 	let raw: RawDocument = serde_json::from_slice(bytes).map_err(|e| error(e.to_string()))?;
 	let ids: Vec<String> = raw.accessories.iter().map(|a| a.id.clone()).collect();
@@ -482,6 +528,7 @@ pub fn parse_accessories(
 					raw,
 					registry,
 					types,
+					skills,
 					&ids,
 				)
 			})

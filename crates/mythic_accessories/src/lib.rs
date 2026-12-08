@@ -5,12 +5,12 @@
 //! (`refresh`), so adding and removing never needs paired undo arithmetic.
 //! See docs/features/accessories.md.
 
-use mythic_definitions::accessories::{accessory_index, EffectKind, OnDuplicate, Trigger};
+use mythic_definitions::accessories::{accessory_index, EffectDefinition, EffectKind, OnDuplicate, Trigger};
 use mythic_definitions::Definitions;
 use mythic_world::error::SimError;
 use mythic_ids::{take_id, AccessoryId, CharacterId};
 use mythic_world::{Accessory, Character, World};
-use mythic_resourceful::{can_pay, Modifier};
+use mythic_resourceful::{attribute_value, can_pay, Modifier, StatBlock, StatId};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AddOutcome {
@@ -117,7 +117,69 @@ fn refresh(character: &mut Character, definitions: &Definitions) -> Result<(), S
 	Ok(())
 }
 
-/// Apply a one-shot effect kind (addition, removal or activation) to its holder.
+/// The multiplier an effect's `skills` give a holder with `stats`: the definitions' skill
+/// scaling over the holder's effective skill levels (1 for no skills). See
+/// docs/features/skills.md.
+pub fn skill_multiplier(stats: &StatBlock, definitions: &Definitions, skills: &[StatId]) -> Result<f64, SimError> {
+	if skills.is_empty() {
+		return Ok(1.0);
+	}
+	let levels = skills
+		.iter()
+		.map(|&skill| attribute_value(stats, &definitions.stats, skill))
+		.collect::<Result<Vec<f64>, _>>()?;
+	Ok(definitions.skills.scaling.multiplier(&levels))
+}
+
+/// `kind` with its skill-scaled numbers multiplied: attack damage parts, a
+/// `modify_resource` amount and an `add_accessory` duration. Other kinds are unchanged.
+pub fn scale_kind(kind: EffectKind, multiplier: f64) -> EffectKind {
+	match kind {
+		EffectKind::Melee { damages, range, arc } => EffectKind::Melee {
+			damages: damages.scaled(multiplier),
+			range,
+			arc,
+		},
+		EffectKind::Missile { damages, speed, range } => EffectKind::Missile {
+			damages: damages.scaled(multiplier),
+			speed,
+			range,
+		},
+		EffectKind::ModifyResource { resource, amount } => EffectKind::ModifyResource {
+			resource,
+			amount: amount * multiplier,
+		},
+		EffectKind::AddAccessory { accessory, duration } => EffectKind::AddAccessory {
+			accessory,
+			duration: duration.map(|d| d * multiplier),
+		},
+		other => other,
+	}
+}
+
+/// An effect's kind as `stats`' holder applies it (skill-scaled).
+fn scaled(effect: &EffectDefinition, stats: &StatBlock, definitions: &Definitions) -> Result<EffectKind, SimError> {
+	Ok(scale_kind(effect.kind, skill_multiplier(stats, definitions, &effect.skills)?))
+}
+
+/// The skill-scaled kind of effect `effect` of accessory definition `definition` as
+/// `character` applies it now (the sim dispatches attacks with this).
+pub fn scaled_effect_kind(
+	character: &Character,
+	definitions: &Definitions,
+	definition: usize,
+	effect: usize,
+) -> Result<EffectKind, SimError> {
+	let effect = definitions
+		.accessories
+		.get(definition)
+		.and_then(|d| d.effects.get(effect))
+		.ok_or(SimError::UnknownAccessoryDefinition)?;
+	scaled(effect, &character.stats, definitions)
+}
+
+/// Apply a one-shot effect kind (addition, removal or activation; already skill-scaled) to
+/// its holder. A timed `add_accessory` scaled to no time adds nothing.
 fn apply_instant(
 	character: &mut Character,
 	definitions: &Definitions,
@@ -129,7 +191,9 @@ fn apply_instant(
 			mythic_resourceful::modify_resource(&mut character.stats, &definitions.stats, resource, amount)?;
 		}
 		EffectKind::AddAccessory { accessory, duration } => {
-			add_to_character(character, definitions, next_id, accessory, duration)?;
+			if duration.is_none_or(|d| d > 0.0) {
+				add_to_character(character, definitions, next_id, accessory, duration)?;
+			}
 		}
 		// Attacks act on the world; the sim dispatches them after a successful use.
 		EffectKind::Melee { .. } | EffectKind::Missile { .. } => {}
@@ -139,12 +203,18 @@ fn apply_instant(
 	Ok(())
 }
 
-fn effects_with(definitions: &Definitions, definition: usize, trigger: Trigger) -> Vec<EffectKind> {
+/// The holder's skill-scaled kinds of `definition`'s effects with `trigger`.
+fn effects_with(
+	character: &Character,
+	definitions: &Definitions,
+	definition: usize,
+	trigger: Trigger,
+) -> Result<Vec<EffectKind>, SimError> {
 	definitions.accessories[definition]
 		.effects
 		.iter()
 		.filter(|e| e.trigger == trigger)
-		.map(|e| e.kind)
+		.map(|e| scaled(e, &character.stats, definitions))
 		.collect()
 }
 
@@ -182,7 +252,7 @@ pub fn add_to_character(
 		cooldowns: vec![0.0; def.effects.len()],
 	});
 	refresh(character, definitions)?;
-	for kind in effects_with(definitions, definition, Trigger::Addition) {
+	for kind in effects_with(character, definitions, definition, Trigger::Addition)? {
 		apply_instant(character, definitions, next_id, kind)?;
 	}
 	Ok(AddOutcome::Added(id))
@@ -208,7 +278,7 @@ pub fn remove_from_character(
 		character.equipped = None;
 	}
 	refresh(character, definitions)?;
-	for kind in effects_with(definitions, removed.definition, Trigger::Removal) {
+	for kind in effects_with(character, definitions, removed.definition, Trigger::Removal)? {
 		apply_instant(character, definitions, next_id, kind)?;
 	}
 	Ok(())
@@ -316,7 +386,8 @@ pub fn use_on_character(
 	}
 	mythic_resourceful::pay(&mut character.stats, &definitions.stats, &effect.cost)?;
 	character.accessories[index].cooldowns[effect_index] = effect.cooldown;
-	apply_instant(character, definitions, next_id, effect.kind)?;
+	let kind = scaled(&effect, &character.stats, definitions)?;
+	apply_instant(character, definitions, next_id, kind)?;
 	Ok(UseOutcome::Used {
 		accessory: accessory_id,
 		effect: effect_index,

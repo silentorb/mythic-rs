@@ -11,7 +11,7 @@ Related: [world and characters](world-and-characters.md) (records), [locomotion]
 | Generic machinery | `mythic_resourceful` (port of Unreal Mythic *Resourceful*) | Registry, `StatBlock`, modifier fold, clamping, resource changes, payment. No serde, no stat names. See [overview](../overview.md). |
 | Definitions | `mythic_definitions` | JSON schema, character definitions, core stats, loading. |
 | Character operations | `mythic_characters`: `stat_ops`, `locomotion` | Character-level operations, locomotion params. |
-| Data | The host's data documents (`stats`, `damage_types`, `accessories`, `factions`, `characters`) | The actual stats, damage types ([damage types](damage-types.md)), accessories ([accessories](accessories.md)) and characters. |
+| Data | The host's data documents (`stats`, `damage_types`, `skills`, `accessories`, `factions`, `characters`) | The actual stats, damage types ([damage types](damage-types.md)), skills ([skills](skills.md)), accessories ([accessories](accessories.md)) and characters. |
 
 ## Numbers
 
@@ -85,7 +85,7 @@ Resistances are not core stats: each damage type names the attributes that resis
 
 ## Loading
 
-1. The host reads its data files and passes them to `Sim::load_definitions` (or `mythic_definitions::load_definitions`) as named documents (`stats`, `damage_types`, `accessories`, `factions`, `characters`, all required; `mythic_data::DataDocument`).
+1. The host reads its data files and passes them to `Sim::load_definitions` (or `mythic_definitions::load_definitions`) as named documents (`stats`, `damage_types`, `skills`, `accessories`, `factions`, `characters`, all required; `mythic_data::DataDocument`).
 2. Loading is **all-or-nothing**. Errors name the document and the problem:
    - a JSON error
    - a duplicate key or id
@@ -94,6 +94,7 @@ Resistances are not core stats: each damage type names the attributes that resis
    - an attribute/resource mismatch in a character
    - a missing core stat
    - a damage type naming an unknown stat or a resource ([damage types](damage-types.md#the-damage_types-document))
+   - a skill that isn't an attribute, or an effect naming an undeclared skill ([skills](skills.md))
    - a missing or unknown document
 3. On failure nothing is loaded; the host decides what that means (typically: no session).
 4. Loading is refused once characters exist (`LoadDefinitionsError::InUse`). Each world session creates a fresh sim and loads again.

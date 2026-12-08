@@ -601,7 +601,14 @@ fn activate(
 	let UseOutcome::Used { accessory, effect } = outcome else { return };
 	let Some(record) = world.character(character) else { return };
 	let Some(held) = record.accessories.iter().find(|a| a.id == accessory) else { return };
-	let kind = definitions.accessories[held.definition].effects[effect].kind;
+	// Skill-scaled as the holder applies it now; a missile keeps these numbers in flight.
+	let kind = match accessories::scaled_effect_kind(record, definitions, held.definition, effect) {
+		Ok(kind) => kind,
+		Err(e) => {
+			out.summary.errors.push((character, e));
+			return;
+		}
+	};
 	let activation = match kind {
 		EffectKind::Melee { .. } => ActivationKind::Melee,
 		EffectKind::Missile { .. } => ActivationKind::Missile,

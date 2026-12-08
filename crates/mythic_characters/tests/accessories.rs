@@ -53,6 +53,10 @@ fn custom(accessories: &str) -> Definitions {
 			bytes: include_bytes!("../../mythic_definitions/fixtures/marloth/damage_types.json"),
 		},
 		DataDocument {
+			name: "skills",
+			bytes: include_bytes!("../../mythic_definitions/fixtures/marloth/skills.json"),
+		},
+		DataDocument {
 			name: "accessories",
 			bytes: accessories.as_bytes(),
 		},
@@ -325,4 +329,116 @@ fn unmet_conditions_are_reported_together() {
 		use_ability(&mut world, &defs, CharacterId(99), Action::Primary, true),
 		Err(SimError::UnknownCharacter)
 	);
+}
+
+// ---- Skills (docs/features/skills.md) ----
+
+/// The fixture stats plus `melee` and `magic` skill attributes under Kotlin's rule
+/// (70% + 30% per level, mean plus lowest), with skill-scaled accessories.
+fn skilled() -> Definitions {
+	let stats = std::str::from_utf8(include_bytes!("../../mythic_definitions/fixtures/marloth/stats.json"))
+		.unwrap()
+		.replacen(
+			"\"stats\": [",
+			r#""stats": [ { "key": "melee", "kind": "attribute" }, { "key": "magic", "kind": "attribute" },"#,
+			1,
+		);
+	load_definitions(&[
+		DataDocument {
+			name: "stats",
+			bytes: stats.as_bytes(),
+		},
+		DataDocument {
+			name: "damage_types",
+			bytes: include_bytes!("../../mythic_definitions/fixtures/marloth/damage_types.json"),
+		},
+		DataDocument {
+			name: "skills",
+			bytes: br#"{"skills": [{"id": "melee"}, {"id": "magic"}],
+				"scaling": {"base_percent": 70, "percent_per_level": 30, "combine": "mean_plus_lowest"}}"#,
+		},
+		DataDocument {
+			name: "accessories",
+			bytes: br#"{"accessories": [
+				{"id": "tonic", "effects": [{"trigger": "primary", "kind": "modify_resource", "resource": "gold", "amount": 10, "skills": ["melee"]}]},
+				{"id": "blessing", "effects": [{"trigger": "primary", "kind": "add_accessory", "accessory": "glow", "duration": 2, "skills": ["melee"]}]},
+				{"id": "glow", "effects": [{"trigger": "passive", "kind": "modifier", "stat": "armor", "op": "add", "amount": 1}]},
+				{"id": "windfall", "effects": [{"trigger": "addition", "kind": "modify_resource", "resource": "gold", "amount": 10, "skills": ["melee", "magic"]}]},
+				{"id": "amulet", "effects": [{"trigger": "passive", "kind": "modifier", "stat": "melee", "op": "add", "amount": 1}]}
+			]}"#,
+		},
+		DataDocument {
+			name: "factions",
+			bytes: br#"{"factions": []}"#,
+		},
+		DataDocument {
+			name: "characters",
+			bytes: br#"{"characters": [
+				{"id": "adept", "stats": {"melee": 2}, "slots": ["tonic", "blessing"]},
+				{"id": "cursed", "stats": {"melee": -3}, "slots": ["blessing"]}
+			]}"#,
+		},
+	])
+	.unwrap()
+}
+
+fn remaining(world: &World, defs: &Definitions, id: CharacterId, accessory: &str) -> Option<f64> {
+	world
+		.character(id)
+		.unwrap()
+		.accessories
+		.iter()
+		.find(|a| defs.accessories[a.definition].id == accessory)
+		.and_then(|a| a.remaining)
+}
+
+#[test]
+fn skill_multiplier_follows_the_data_rule() {
+	let defs = skilled();
+	let mut world = World::default();
+	let id = create_character(&mut world, &defs, "adept").unwrap();
+	let melee = stat_id(&defs.stats, "melee").unwrap();
+	let magic = stat_id(&defs.stats, "magic").unwrap();
+	let stats = &world.character(id).unwrap().stats;
+	let close = |a: f64, b: f64| (a - b).abs() < 1e-12;
+	assert_eq!(skill_multiplier(stats, &defs, &[]), Ok(1.0));
+	assert!(close(skill_multiplier(stats, &defs, &[melee]).unwrap(), 1.3));
+	// melee 2, magic 0: (2 + 0 + 0) / 2 = 1 → 100%.
+	assert!(close(skill_multiplier(stats, &defs, &[melee, magic]).unwrap(), 1.0));
+	// The Marloth fixture declares no skills: the identity rule.
+	let (world, plain, id) = setup("player");
+	let walk = stat_id(&plain.stats, "walk_speed").unwrap();
+	assert_eq!(skill_multiplier(&world.character(id).unwrap().stats, &plain, &[walk]), Ok(1.0));
+}
+
+#[test]
+fn skills_scale_resource_amounts_and_durations_on_use() {
+	let defs = skilled();
+	let mut world = World::default();
+	let id = create_character(&mut world, &defs, "adept").unwrap();
+	// tonic (slot 1): 10 gold × 1.3.
+	assert!(matches!(use_ability(&mut world, &defs, id, Action::Primary, true), Ok(UseOutcome::Used { .. })));
+	assert!((resource(&world, &defs, id, "gold") - 13.0).abs() < 1e-9);
+	// blessing (slot 2): glow for 2 s × 1.3.
+	assert!(matches!(select_slot(world.character_mut(id).unwrap(), 1), SlotOutcome::Equipped(_)));
+	use_ability(&mut world, &defs, id, Action::Primary, true).unwrap();
+	assert!((remaining(&world, &defs, id, "glow").unwrap() - 2.6).abs() < 1e-9);
+	// An accessory raising the skill raises the multiplier: melee 3 → 160%.
+	add_accessory(&mut world, &defs, id, "amulet", None).unwrap();
+	assert!(matches!(select_slot(world.character_mut(id).unwrap(), 0), SlotOutcome::Equipped(_)));
+	use_ability(&mut world, &defs, id, Action::Primary, true).unwrap();
+	assert!((resource(&world, &defs, id, "gold") - 29.0).abs() < 1e-9);
+	// Addition effects scale too: melee 3, magic 0 → (3 + 0 + 0) / 2 = 1.5 → 115%.
+	add_accessory(&mut world, &defs, id, "windfall", None).unwrap();
+	assert!((resource(&world, &defs, id, "gold") - 40.5).abs() < 1e-9);
+}
+
+#[test]
+fn a_duration_scaled_to_nothing_adds_nothing() {
+	let defs = skilled();
+	let mut world = World::default();
+	// melee −3: 70 − 90 = −20% → floored to ×0.
+	let id = create_character(&mut world, &defs, "cursed").unwrap();
+	assert!(matches!(use_ability(&mut world, &defs, id, Action::Primary, true), Ok(UseOutcome::Used { .. })));
+	assert_eq!(held(&world, &defs, id), vec!["blessing"]);
 }

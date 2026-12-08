@@ -11,7 +11,7 @@ Code: `mythic_definitions::accessories` (parsing and validation) and the `mythic
 | Record | Fields |
 |--------|--------|
 | `AccessoryDefinition` (data) | `id`, `tags`, `on_duplicate`, `effects[]` |
-| `EffectDefinition` (data) | `trigger`, `kind` (with params), `cost[]`, `cooldown` |
+| `EffectDefinition` (data) | `trigger`, `kind` (with params), `cost[]`, `cooldown`, `skills[]` ([skills](skills.md)) |
 | `Accessory` (on `Character.accessories`) | `id: AccessoryId` (global, never reused), `definition`, `remaining: Option<f64>` (`None` = permanent), `cooldowns[]` (one per effect) |
 
 `Character.modifiers` is **derived**: after every add or remove, it's rebuilt from the passive `modifier` effects of the held accessories, with `source` = accessory id. Then the stats are refreshed and resources re-clamped (`mythic_resourceful::refresh`). Nothing edits modifiers directly, so removing an accessory can't leave stale arithmetic behind.
@@ -37,7 +37,7 @@ All numbers are `f64`. Tick effects apply `rate × dt` directly, with **no accum
 | `melee` | `damages` (1–4 typed parts `{type, amount > 0}`, [damage types](damage-types.md)), `range` (m, > 0), optional `arc` (degrees, (0, 360]: a horizontal slash) | `primary`, `secondary` |
 | `missile` | `damages` (as for `melee`), `speed` (m/s, > 0), `range` (m, > 0) | `primary`, `secondary` |
 
-`cost` (`[{resource, amount ≥ 0}]`) and `cooldown` (seconds ≥ 0) are only allowed on `primary`/`secondary` effects. Self kinds always apply to the holder. The attack kinds `melee` and `missile` act on the world: the accessory runtime only checks, pays and starts the cooldown, and the sim dispatches them ([combat](combat.md#attacks)). `EffectKind::attack_range()` gives their reach (AI weapon choice).
+`cost` (`[{resource, amount ≥ 0}]`) and `cooldown` (seconds ≥ 0) are only allowed on `primary`/`secondary` effects. `skills` (optional) names skills whose holder's levels scale the effect's damage, `modify_resource` amount or timed `add_accessory` duration when it applies, on activation and on addition/removal ([skills](skills.md)). It isn't allowed on kinds with nothing to scale. Self kinds always apply to the holder. The attack kinds `melee` and `missile` act on the world: the accessory runtime only checks, pays and starts the cooldown, and the sim dispatches them ([combat](combat.md#attacks)). `EffectKind::attack_range()` gives their reach (AI weapon choice).
 
 ### Duplicates (`on_duplicate`)
 
@@ -72,6 +72,7 @@ The load fails, naming the accessory and effect index, on:
 - an unknown trigger or kind
 - a missing parameter, or a parameter the kind doesn't take
 - an unknown stat, resource, accessory or damage type
+- `skills` that are undeclared, repeated, or on a kind with nothing to scale
 - attack `damages` that are empty, have more than 4 parts, repeat a type, or have a non-positive amount
 - a `modifier` on a resource, or a `resource_rate`/`modify_resource`/cost on an attribute
 - a kind/trigger mismatch
@@ -89,7 +90,7 @@ All of these are free functions returning explicit `Result`s.
 | `add_accessory(world, defs, character, id, duration)` | Applies the duplicate policy, otherwise pushes the accessory, re-derives, and applies `addition` effects. Errors: `UnknownAccessoryDefinition`, `InvalidDuration`. |
 | `remove_accessory(world, defs, character, accessory)` | Removes it, re-derives, and applies `removal` effects. Error: `UnknownAccessory`. |
 | `update_all(world, defs, dt)` | For **every character, with or without a body**: count down `remaining`, remove the expired (with their removal effects), count down cooldowns (floored at 0), and apply `resource_rate × dt` (clamped). Returns per-character failures. |
-| `use_ability(world, defs, character, action, has_body)` | Uses the **equipped** accessory's first effect with the action's trigger (Unreal `findEffectByTrigger` on the wielded accessory). Checks life, body, cooldown and cost **together**, then pays, starts the cooldown, and applies a self effect (attack kinds are dispatched by the sim). Nothing equipped, or no such effect: `NothingToUse`. |
+| `use_ability(world, defs, character, action, has_body)` | Uses the **equipped** accessory's first effect with the action's trigger (Unreal `findEffectByTrigger` on the wielded accessory). Checks life, body, cooldown and cost **together**, then pays, starts the cooldown, and applies a self effect, skill-scaled (attack kinds are dispatched by the sim, skill-scaled through `scaled_effect_kind`). Nothing equipped, or no such effect: `NothingToUse`. |
 | `select_slot(character, slot)` | Equips quick slot `slot` (0-based). `SlotOutcome::Equipped(id)`, or `Empty` (empty or out of range: nothing changes). |
 | `equip(character, defs, accessory)` | Equips any held activatable accessory (AI). Errors: `UnknownAccessory`, `NotActivatable`. |
 | `default_equipped(character, defs)` | First slotted accessory, else the first held activatable one (Unreal `initializeCharacterAccessories`). |
