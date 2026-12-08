@@ -1,0 +1,21 @@
+[package]
+name = "mythic_ffi"
+version.workspace = true
+edition.workspace = true
+description = "C ABI (include/mythic.h) over the mythic simulation for engine hosts"
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[dependencies]
+mythic_characters = { workspace = true }
+mythic_combat = { workspace = true }
+mythic_data = { workspace = true }
+mythic_definitions = { workspace = true }
+mythic_ids = { workspace = true }
+mythic_math = { workspace = true }
+mythic_nav = { workspace = true }
+mythic_resourceful = { workspace = true }
+mythic_sim = { workspace = true }
+mythic_world = { workspace = true }

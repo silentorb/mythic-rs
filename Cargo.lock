@@ -140,6 +140,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "mythic_ffi"
+version = "0.1.0"
+dependencies = [
+ "mythic_characters",
+ "mythic_combat",
+ "mythic_data",
+ "mythic_definitions",
+ "mythic_ids",
+ "mythic_math",
+ "mythic_nav",
+ "mythic_resourceful",
+ "mythic_sim",
+ "mythic_world",
+]
+
+[[package]]
 name = "mythic_ids"
 version = "0.1.0"
 

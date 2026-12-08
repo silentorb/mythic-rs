@@ -5,7 +5,7 @@
 1. Skim the **trigger** lines below.
 2. If a trigger matches your current task, read **only** that file (and the docs it links to as needed).
 
-Contracts are engine-agnostic: they say what the host supplies and receives, not how a particular engine does it. Each game documents its host side (engine wiring, C ABI, playbooks, its own data) in its own repo; for Marloth Rogue that is `marloth-rogue-godot/docs/technical/features/`.
+Contracts are engine-agnostic: they say what the host supplies and receives, not how a particular engine does it. Hosts reach the crates through `mythic_ffi` (`include/mythic.h`). The Godot host is mythic-godot, whose [docs](../../../mythic-godot/docs/README.md) cover the Godot side (session and step exchange, physics services, input, presentation); each game documents its own side (its composition, scenes, data, playbooks) in its repo, for Marloth Rogue `marloth-rogue-godot/docs/technical/features/`.
 
 | File | Read when… |
 |------|------------|

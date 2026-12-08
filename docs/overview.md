@@ -10,9 +10,11 @@ Mythic is expanding from a thin set of general utilities into a specialized, hig
 
 - **Two games, one core.** Marloth Rogue and CompuQuest have the same core gameplay and differ mainly in setting and content. The shared core lives here; each game repo keeps its setting, content, and the glue specific to it.
 - **Source of the core.** Most of Marloth Rogue's game code (`marloth_sim` and the other crates under its `native/`) is expected to move here over time, as genre-level crates. CompuQuest is built on those crates rather than on a copy of Marloth's code.
-- **Still engine-agnostic.** The crates keep to Rust with no engine APIs. Where shared Godot-side glue (GDExtension, scenes) should live is not decided yet; today it stays in each game.
+- **Still engine-agnostic.** The crates keep to Rust with no engine APIs; hosts reach them through `mythic_ffi`, an engine-neutral C ABI. Shared Godot-side glue lives in the sibling **mythic-godot**: a C++ library of systems (session and step exchange, bodies, physics services, input, navigation, splitscreen, HUD, view model, automation host) that each game compiles into its own GDExtension and composes itself.
+- **Libraries, not frameworks.** Mythic and mythic-godot offer systems to compose; each game writes its own frame and integration at its surface instead of extending base classes or hooks.
 - **Same crate policy.** Moved code is split into focused crates by concern, with no umbrella or facade crate, and anything setting-specific stays behind as data or game code.
-- **First move (done).** Marloth Rogue's Godot-independent Rust crates came over: `marloth_nav` as `mythic_nav`, and `marloth_sim`, split by concern into the gameplay crates in the [crate map](#crate-map) (`mythic_ids` … `mythic_sim`). Breaking its module cycles took five moves: `AiProfile` into `mythic_ai`, AI steering into `mythic_characters`, the `Missile` record into `mythic_world`, `SLOT_COUNT` into `mythic_definitions`, and the data-document types into `mythic_data`. The sim's own `Vec2`/`Vec3` folded into `mythic_math`. Marloth's `marloth_automation` and `marloth_ffi` stayed, because they are bound to Godot (playbooks drive Godot through a callback table, and the C ABI serves the GDExtension). Their contracts are in [features/](features/README.md); Marloth Rogue's docs keep only its host side.
+- **First move (done).** Marloth Rogue's Godot-independent Rust crates came over: `marloth_nav` as `mythic_nav`, and `marloth_sim`, split by concern into the gameplay crates in the [crate map](#crate-map) (`mythic_ids` … `mythic_sim`). Breaking its module cycles took five moves: `AiProfile` into `mythic_ai`, AI steering into `mythic_characters`, the `Missile` record into `mythic_world`, `SLOT_COUNT` into `mythic_definitions`, and the data-document types into `mythic_data`. The sim's own `Vec2`/`Vec3` folded into `mythic_math`. Marloth's `marloth_automation` and `marloth_ffi` stayed at first. Their contracts are in [features/](features/README.md); Marloth Rogue's docs keep only its host side.
+- **Second move (done).** The C ABI came over as `mythic_ffi` (`include/mythic.h`, formerly Marloth's `marloth_ffi` minus automation, renamed `mythic_*`), and Marloth's Godot plumbing moved to mythic-godot, including the automation host; Marloth keeps its scenes, data, playbooks and a thin composition of the systems.
 
 ## History
 
@@ -47,6 +49,7 @@ Each Unreal module becomes at least one Cargo crate. **MythicSimulation** was al
 | `mythic_characters` | — (Marloth Rogue `marloth_sim`) | Character rules: lifecycle, possession, stat ops, locomotion, intent, steering. |
 | `mythic_combat` | — (Marloth Rogue `marloth_sim`) | Attacks, missiles, damage, death and respawn; the host physics-query protocol (`services`). |
 | `mythic_sim` | — (Marloth Rogue `marloth_sim`) | The step pipeline composing the above, the navigation resource, and the host-facing views (`Sim`, snapshots). |
+| `mythic_ffi` | — (Marloth Rogue `marloth_ffi`) | The engine-neutral C ABI (`include/mythic.h`) over `mythic_sim` and the gameplay crates. |
 | `mythic_resourceful` | Resourceful | `StatRegistry` built from caller data. Attributes are unbounded. Resources are clamped to `[0, max]`, where max is an attribute or absent. Each owner has a `StatBlock`. Modifiers combine as a pure fold, `(base + Σ add) × (1 + Σ percent / 100)`. Also `modify_resource`/`set_resource` returning `ResourceChange`, and atomic `can_pay`/`pay`. All values are `f64`, and NaN/∞ are rejected. No serde, no game stat names. |
 
 The inline/fixed SmallVector containers from the C++ code are **not** reimplemented. Callers use `Vec` or arrays unless size semantics prove load-bearing.
@@ -56,7 +59,8 @@ The inline/fixed SmallVector containers from the C++ code are **not** reimplemen
 | Repo | Uses |
 |------|------|
 | margen | `mythic_math`, `mythic_dice`, `mythic_distribution` (generation pipeline, `margen_ffi`) |
-| marloth | `mythic_sim` and the gameplay crates, `mythic_math`, `mythic_nav`, `mythic_resourceful` (through `marloth_ffi`, its C ABI for Godot) |
+| mythic-godot | `include/mythic.h` (the `mythic_ffi` C ABI), from its C++ systems |
+| marloth | `mythic_ffi` (built into its extension's runtime libraries), through mythic-godot; `mythic_data`, `mythic_definitions`, `mythic_factions` in its data test |
 | compuquest-godot | Planned: the same core as marloth (see [Direction](#direction)) |
 
 ## Not ported yet

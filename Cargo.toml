@@ -16,6 +16,7 @@ members = [
     "crates/mythic_characters",
     "crates/mythic_combat",
     "crates/mythic_sim",
+    "crates/mythic_ffi",
 ]
 
 [workspace.package]
@@ -38,6 +39,7 @@ mythic_world = { path = "crates/mythic_world" }
 mythic_accessories = { path = "crates/mythic_accessories" }
 mythic_characters = { path = "crates/mythic_characters" }
 mythic_combat = { path = "crates/mythic_combat" }
+mythic_sim = { path = "crates/mythic_sim" }
 rand = "0.8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

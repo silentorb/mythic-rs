@@ -2,7 +2,7 @@
 
 ## Project
 
-**Mythic** is a suite of focused, engine-agnostic **Rust** libraries that add high-level game functionality on top of existing game engines. This repo has no Godot or Unreal APIs and no C ABI of its own. Hosts wrap the crates in their own C ABI (marloth's `marloth_ffi`, margen's `margen_ffi`).
+**Mythic** is a suite of focused, engine-agnostic **Rust** libraries that add high-level game functionality on top of existing game engines. This repo has no Godot or Unreal APIs. Its one C ABI is **`mythic_ffi`** (`include/mythic.h`): engine-neutral plain structs and bulk arrays in right-handed Z-up, which engine hosts consume the way margen-godot consumes margen's `margen_ffi`. The Godot host is the sibling **mythic-godot** (a C++ library of Godot-side systems that games compile into their extension).
 
 The name dates back to the author's earlier, self-built game engines. See [docs/overview.md](docs/overview.md).
 
@@ -27,18 +27,20 @@ The name dates back to the author's earlier, self-built game engines. See [docs/
 | `mythic_characters` | Character rules: lifecycle, possession, stat ops, locomotion, intent, steering |
 | `mythic_combat` | Attacks, missiles, damage, death and respawn; the host physics-query protocol (`services`) |
 | `mythic_sim` | The step pipeline composing the above, the navigation resource, and the host-facing views (`Sim`, snapshots) |
+| `mythic_ffi` | The C ABI over `mythic_sim` and the gameplay crates (`include/mythic.h`, hand-written; cdylib `mythic_ffi`): records setup, the bulk step, physics services, events and views, navigation |
 
-The gameplay crates (from `mythic_ids` down) came from Marloth Rogue's `marloth_sim`. They form a one-way stack in the order listed: each depends only on crates above it.
+The gameplay crates (from `mythic_ids` to `mythic_sim`) came from Marloth Rogue's `marloth_sim`, and `mythic_ffi` from its `marloth_ffi`. They form a one-way stack in the order listed: each depends only on crates above it.
 
 ## Consumers
 
 Sibling repos take Cargo **path** dependencies on `../mythic-rs/crates/<crate>`:
 
 - **margen**: world generation (`mythic_math`, `mythic_dice`, `mythic_distribution`)
-- **marloth**: `native/crates/marloth_ffi` (`mythic_sim` and the gameplay crates it names directly, plus `mythic_math`, `mythic_nav`, `mythic_resourceful`)
+- **mythic-godot**: its C++ systems call `include/mythic.h`
+- **marloth**: its extension build compiles and ships `mythic_ffi` (and its `native/` tests use `mythic_data`, `mythic_definitions`, `mythic_factions` to check the game's data)
 - **compuquest-godot** (planned): built on the same core as marloth
 
-Changing a public API here can break both. Before declaring work done, run `cargo test` here **and** in each consumer whose dependencies you touched (margen: `cargo test`; marloth: `cargo test` in `native/`, and for changes to the gameplay crates or `mythic_nav` also its functional tests and Windows build, as its workspace says).
+Changing a public API here can break them. Before declaring work done, run `cargo test` here **and** in each consumer whose dependencies you touched (margen: `cargo test`; marloth: `cargo test` in `native/`, and for changes to the gameplay crates, `mythic_nav` or `mythic_ffi` also its functional tests and Windows build, as its workspace says). A `mythic.h` / `mythic_ffi` change reaches mythic-godot and every game in the same change.
 
 ## Conventions
 
@@ -47,7 +49,9 @@ Changing a public API here can break both. Before declaring work done, run `carg
 - **Genre-specific, game-agnostic:** core first-person ARPG gameplay (the rules and systems both games share) belongs here. Setting and content don't: no game-specific names, data or tuning. Callers provide definitions as data, and each game repo keeps only what is specific to its setting and content.
 - **Numbers:** prefer `f64` for game quantities (stats, resources, rates). Don't add integer fixed-point.
 - **Dependencies:** declare third-party versions and inter-crate paths (only for crates something here depends on) in the root `[workspace.dependencies]`, and use `{ workspace = true }` in crates. Keep third-party dependencies minimal.
-- **Coordinates:** spatial helpers assume **right-handed Z-up** (+X right, +Y north/forward, +Z up), the same as margen. Hosts convert at their boundary.
+- **Coordinates:** spatial helpers assume **right-handed Z-up** (+X right, +Y north/forward, +Z up), the same as margen. Hosts convert at their boundary (for Godot, mythic-godot).
+- **C ABI:** only in `mythic_ffi`, engine-neutral: no engine names, types or conventions cross it. Keep `include/mythic.h` and `crates/mythic_ffi` in step, and prefer bulk calls (input frames, report/command arrays, query/result arrays, event arrays) over chatty per-field calls.
+- **Compose, don't extend:** Mythic is a library of harmonious systems, not a framework; integration happens at the surface (the host and the game), and interfaces are kept for heterogeneous lists and fringe cases (mythic-godot [design](../mythic-godot/docs/design.md)).
 - **Line endings:** Unix (LF). See [`.gitattributes`](.gitattributes) and [`.editorconfig`](.editorconfig).
 
 ## Unreal reference policy
