@@ -244,10 +244,23 @@ impl Sim {
 		let mut pending = Vec::new();
 		let mut summary = StepSummary::default();
 		if let Some(definitions) = self.definitions.as_ref() {
-			let (unknown, errors) =
-				attacks::resolve(&mut self.world, definitions, &self.pending, &self.results, &mut self.events);
+			let mut placements = Vec::new();
+			let (unknown, errors) = attacks::resolve(
+				&mut self.world,
+				definitions,
+				&self.pending,
+				&self.results,
+				&mut self.events,
+				&mut placements,
+			);
 			summary.unknown_results = unknown;
 			summary.errors.extend(errors);
+			for placement in placements {
+				let ground = ground_point(self.navigation.as_ref(), placement.point);
+				if let Err(e) = combat::summons::place(&mut self.world, definitions, &placement, ground, &mut self.events) {
+					summary.errors.push((placement.order.owner, e));
+				}
+			}
 		}
 		self.pending.clear();
 		self.results.clear();
@@ -276,6 +289,8 @@ impl Sim {
 			// Periodic damage (burning…), then hazard zones re-applying their statuses.
 			summary.errors.extend(combat::damage::apply_due(&mut self.world, definitions, &due, &mut self.events));
 			summary.errors.extend(combat::zones::update(&mut self.world, definitions, dt));
+			// Summons' lifetimes and obstacles.
+			summary.errors.extend(combat::summons::update(&mut self.world, dt, &mut self.events));
 			let mut out = ActivationOut {
 				summary: &mut summary,
 				queries: &mut queries,
@@ -352,6 +367,11 @@ impl Sim {
 	/// Hazard zones in the world (see `mythic_combat::zones`).
 	pub fn zones(&self) -> &[mythic_world::Zone] {
 		&self.world.zones
+	}
+
+	/// Timed obstacles in the world (see `mythic_combat::summons`), for the host's colliders.
+	pub fn obstacles(&self) -> &[mythic_world::Obstacle] {
+		&self.world.obstacles
 	}
 
 	/// Is `character` hidden from enemies (a held `hidden` status)? False before definitions
@@ -672,7 +692,18 @@ fn activate(
 		None => Some(combat::look_aim(&body.pose)),
 	};
 	let feet = Vector3::new(body.pose.x, body.pose.y, body.pose.z);
+	let pose = body.pose;
 	let body = body.id;
+	if matches!(kind, EffectKind::Summon { .. } | EffectKind::Obstacle { .. }) {
+		let order = combat::summons::SummonOrder {
+			owner: character,
+			accessory: definition,
+			effect,
+			kind,
+		};
+		combat::summons::dispatch(world, order, Some(body), &pose, out.queries, out.pending);
+		return;
+	}
 	if let EffectKind::Zone { place, .. } = kind {
 		let order = combat::zones::ZoneOrder {
 			owner: character,
@@ -778,6 +809,25 @@ fn profile_of(world: &World, defs: &Definitions, character: CharacterId) -> myth
 		.unwrap_or_default()
 }
 
+/// Where a summon or obstacle placed at `point` (feet height) stands: the nearest navmesh
+/// point close below or above it, or `point` itself off the navmesh or without one.
+fn ground_point(navigation: Option<&Navigation>, point: Vector3) -> Vector3 {
+	navigation
+		.and_then(|nav| nav.mesh.nearest_point(point.to_array(), GROUND_SNAP_EXTENTS))
+		.map_or(point, Vector3::from_array)
+}
+
+/// How far `ground_point` searches the navmesh, m (x, y, z half extents): little sideways,
+/// a step or slope up or down.
+const GROUND_SNAP_EXTENTS: [f32; 3] = [0.5, 0.5, 2.0];
+
+/// Where `character`'s master stands, if it has one that is alive and embodied.
+fn master_position(world: &World, character: &mythic_world::Character) -> Option<Vector3> {
+	let master = world.character(character.master?).filter(|m| m.life.is_alive())?;
+	let body = world.body(master.body?)?;
+	Some(Vector3::new(body.pose.x, body.pose.y, body.pose.z))
+}
+
 /// The body and `Observer` for AI controller `id`, if it possesses a body.
 fn observer_for(world: &World, defs: &Definitions, id: ControllerId) -> Option<(BodyId, Observer)> {
 	let body = world.body(world.controller(id)?.body?)?;
@@ -789,6 +839,7 @@ fn observer_for(world: &World, defs: &Definitions, id: ControllerId) -> Option<(
 			position: Vector3::new(body.pose.x, body.pose.y, body.pose.z),
 			faction: character.faction,
 			profile: profile_of(world, defs, character.id),
+			master: master_position(world, character),
 		},
 	))
 }
@@ -1216,6 +1267,44 @@ mod tests {
 		simulate(&mut sim, 5.0);
 		let gap = position(&sim, skittish).horizontal_distance(position(&sim, enemy));
 		assert!(gap > 12.0, "skittish is only {gap} m away at {:?}", position(&sim, skittish));
+	}
+
+	#[test]
+	fn a_summon_roams_near_its_master() {
+		let mut sim = loaded_sim();
+		floor_navigation(&mut sim);
+		let master_body = spawn_idle(&mut sim, "player", -20.0, -20.0);
+		let master = sim.world.body(master_body).unwrap().character;
+		let pet_body = spawn_ai(&mut sim, "wanderer", -20.0, -17.0);
+		let pet = sim.world.body(pet_body).unwrap().character;
+		let faction = sim.world.character(master).unwrap().faction;
+		let record = sim.world.character_mut(pet).unwrap();
+		record.master = Some(master);
+		record.faction = faction;
+		let anchor = position(&sim, master_body);
+		let mut destinations = 0;
+		for _ in 0..20 {
+			simulate(&mut sim, 0.5);
+			if let mythic_ai::Goal::Roam { destination } = goal_of(&sim, pet_body) {
+				destinations += 1;
+				let distance = destination.horizontal_distance(anchor);
+				assert!(distance <= mythic_ai::decision::ANCHOR_MAX_DISTANCE + 0.1, "roams {distance} m from its master");
+			}
+			assert!(position(&sim, pet_body).horizontal_distance(anchor) < 13.0, "{:?}", position(&sim, pet_body));
+		}
+		assert!(destinations > 0, "never roamed");
+	}
+
+	#[test]
+	fn placements_snap_to_the_navmesh_floor() {
+		let mut sim = loaded_sim();
+		assert_eq!(ground_point(sim.navigation(), Vector3::new(3.0, 4.0, 0.7)), Vector3::new(3.0, 4.0, 0.7));
+		floor_navigation(&mut sim);
+		let ground = ground_point(sim.navigation(), Vector3::new(3.0, 4.0, 0.7));
+		assert!(ground.z.abs() < 0.3 && (ground.x - 3.0).abs() < 0.01 && (ground.y - 4.0).abs() < 0.01, "{ground:?}");
+		// Far above anything walkable: the point itself.
+		let air = Vector3::new(3.0, 4.0, 30.0);
+		assert_eq!(ground_point(sim.navigation(), air), air);
 	}
 
 	#[test]

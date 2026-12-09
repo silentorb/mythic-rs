@@ -24,7 +24,7 @@ The AI drives a body through an **AI controller**, the same way a player drives 
 
 The AI never reads `World`. Each think gets a `ThinkContext` built by the sim, which holds:
 
-- `me`: an `Observer` (character, position, faction, `AiProfile`)
+- `me`: an `Observer` (character, position, faction, `AiProfile`, and its `master`'s position when it is a summon whose master is alive and embodied)
 - `others`: every embodied character as `Observed` (character, position, faction)
 - `factions`, and the navmesh (for queries)
 - `movement`: this body's crowd `MoveState`
@@ -41,7 +41,7 @@ The AI never reads `World`. Each think gets a `ThinkContext` built by the sim, w
 1. Clear the attack blacklist every 3 s. Re-select `nearest_known_enemy` every 0.1 s, or when there is none. The nearest enemy is the closest known, embodied, non-blacklisted character whose faction is an **enemy** ([factions](#factions)).
 2. If there is a nearest enemy and the character is a **combatant**, choose `Attack { nearest }`. `reevaluation` resets when the current target is still valid (embodied and seen within 2 s) or after 1 s.
 3. Else, unless the character is **fearless**, choose `Flee { nearest }` when the nearest enemy is within **15 m**.
-4. Else **roam**. A new destination (a random navmesh point within **70 m**, followed by a 0.5 s `short_term_thinking` pause) is chosen when the goal becomes roam or actuation reports the old one is not `Pursuing`. With no navmesh, or no reachable point, the goal is `Idle`.
+4. Else **roam**. A new destination (a random navmesh point within **70 m**, followed by a 0.5 s `short_term_thinking` pause) is chosen when the goal becomes roam or actuation reports the old one is not `Pursuing`. A character with a master roams near it instead (Kotlin `getAnchoredRoaming`): 2–10 m from the master in a random direction, snapped to the navmesh ([summons](summons.md)). With no navmesh, or no reachable point, the goal is `Idle`.
 
 `reevaluation` grows while the goal type holds and resets when it changes. Dead characters' bodies are corpses, which are not observed and do not think ([combat](combat.md#death-corpses-respawn)), so a dead target drops out of `Attack`. Stuns and roots are not modelled yet, so "can fight" means `combatant` and "can move" is always true.
 
@@ -110,6 +110,8 @@ The `factions` document lists faction names and symmetric `relationships` (`enem
 - unlisted pairs are `Neutral`
 - a character without a faction (unaligned) is `Neutral` to everyone
 
+A summon copies its master's faction when it is summoned, so it targets and is targeted like its master. Effect conditions and the harm rule also treat master-linked characters as allies whatever their factions ([summons](summons.md)); target choice reads factions only.
+
 The data is rejected when it has a duplicate faction or pair, an unknown name, a self-relationship, or an unknown type. Character definitions take an optional `"faction"`, copied into `Character.faction` at creation.
 
 ## Character AI profile
@@ -125,7 +127,7 @@ The optional `"ai"` object on a character definition becomes `AiProfile`:
 
 ## Not ported yet
 
-These are deferred to later sessions: resource gathering and delivery (`ResourceGathering*`), stealth damage (Unreal's draining stealth resource; hiding itself is the `hidden` status), personality, the async obstruction trace before firing (perception's line of sight stands in), a random `accessoryOffset` when attacking, `isCharacterBusy` / `canMove` checks (they need stuns), and the `Tag_State_Fighting` tag on goal change.
+These are deferred to later sessions: resource gathering and delivery (`ResourceGathering*`), stealth damage (Unreal's draining stealth resource; hiding itself is the `hidden` status), personality, the async obstruction trace before firing (perception's line of sight stands in), a random `accessoryOffset` when attacking, `isCharacterBusy` / `canMove` checks (they need stuns), the `Tag_State_Fighting` tag on goal change, and casting non-attack abilities such as summons (CompuQuest porting gap C10).
 
 ## Testing
 
@@ -133,10 +135,10 @@ Unit tests (`cargo test -p mythic_ai -p mythic_characters -p mythic_factions -p 
 
 - timers (`mythic_ai::timers`)
 - perception range, memory and forgetting, walls blocking sight (`mythic_ai::knowledge`)
-- decision: attack nearest, flee near enemy only, fearless, neutral and ally ignored, blacklist, reevaluation, roam renewal (`mythic_ai::decision`)
+- decision: attack nearest, flee near enemy only, fearless, neutral and ally ignored, blacklist, reevaluation, roam renewal, roaming near a master (`mythic_ai::decision`)
 - actuation: roam request and arrival, failed and timeout, pause, flee direction, attack approach and stop, losing the target, goal-change stop, weapon choice by range and readiness, firing in range (`mythic_ai::actuation`)
 - combat through whole steps, with fixture characters: the wanderer claws, the spitter spits then claws, the dead are ignored (`mythic_sim` `step_tests`)
 - steering yaw convention and local mapping (`mythic_characters::steering`)
 - schedule spread and budget (`mythic_ai::schedule`)
 - factions (`mythic_factions`)
-- sim integration on a real navmesh (`mythic_sim::sim` tests): a lone AI roams at definition speed, a combatant chases a visible enemy and stops in range, an enemy behind an obstacle is not perceived, a non-combatant flees, every mind thinks within one interval, and a failed navmesh build is explicit
+- sim integration on a real navmesh (`mythic_sim::sim` tests): a lone AI roams at definition speed, a combatant chases a visible enemy and stops in range, an enemy behind an obstacle is not perceived, a non-combatant flees, a summon roams near its master, every mind thinks within one interval, and a failed navmesh build is explicit

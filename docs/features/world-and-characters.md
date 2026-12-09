@@ -9,7 +9,7 @@ Related: [locomotion](locomotion.md) (movement rules), [stats-resources](stats-r
 | Record | Fields (phase 1) | Association |
 |--------|------------------|-------------|
 | **Player** | `controller`, `character: Option` | Owns exactly one **Player controller** (created with it). Optionally names the Character it plays. |
-| **Character** | `body: Option`, `definition`, `stats` (`StatBlock`), `accessories`, `modifiers` (derived from accessories), `faction: Option` | The persistent record, created from a character definition (the `characters` data document). It survives with no body (`despawn_body`) and can get a new one (`spawn_body`). Stats: [stats-resources](stats-resources.md). Accessories: [accessories](accessories.md). Faction: [ai](ai.md#factions). |
+| **Character** | `body: Option`, `definition`, `stats` (`StatBlock`), `accessories`, `modifiers` (derived from accessories), `faction: Option`, `master: Option`, `lifetime: Option` | The persistent record, created from a character definition (the `characters` data document). It survives with no body (`despawn_body`) and can get a new one (`spawn_body`). A summon has a `master` and a `lifetime`, and is removed when dismissed ([summons](summons.md)). Stats: [stats-resources](stats-resources.md). Accessories: [accessories](accessories.md). Faction: [ai](ai.md#factions). |
 | **Body** | `character`, `pose {x,y,z,yaw,pitch}`, `velocity`, `on_floor`, `gravity` | Embodies exactly one Character. Holds the last state the client reported. |
 | **Controller** | `kind: Player(PlayerId) \| Ai(Intellect)`, `body: Option` | Drives at most one Body. |
 
@@ -21,6 +21,7 @@ Ids are `u32` newtypes (`PlayerId`, `CharacterId`, `BodyId`, `ControllerId`; `my
 - A character has at most one body. `spawn_body` on an embodied character fails with `CharacterAlreadyEmbodied`.
 - A body has at most one controller, and a controller has at most one body. `possess(controller, body)` takes the body from any previous controller and drops the controller's own previous body.
 - `despawn_body` removes the Body, sets `Character.body = None` if that was the character's current body (a corpse left behind by a respawn no longer is), and clears any controller's link to it. The Character, and the Player's link to it, persist.
+- Characters persist, except summons: `lifecycle::remove_character` removes a dismissed summon (or one whose corpse expired) with every body linked to it and the AI controllers possessing them ([summons](summons.md)). Records naming it keep its id; lookups find nothing.
 - A dead character's body is a **corpse** (`Body.corpse`) until removed; a respawned player character gets a new body while its corpse lingers ([combat](combat.md#death-corpses-respawn)).
 - Unknown ids return explicit `SimError`s (`UnknownPlayer/Character/Body/Controller`). Nothing panics.
 

@@ -19,6 +19,9 @@ pub const REEVALUATION_PERIOD: f32 = 1.0;
 pub const FLEE_TRIGGER_DISTANCE: f32 = 15.0;
 /// Roam destinations are drawn from this radius, m (Unreal 7000 cm).
 pub const ROAM_RADIUS: f32 = 70.0;
+/// A character with a master roams this near it, m (Kotlin `getAnchoredRoaming`: 2 to 10).
+pub const ANCHOR_MIN_DISTANCE: f32 = 2.0;
+pub const ANCHOR_MAX_DISTANCE: f32 = 10.0;
 /// Pause after choosing a roam destination, s.
 pub const NEW_DESTINATION_PAUSE: f32 = 0.5;
 
@@ -125,13 +128,16 @@ fn update_roaming(intellect: &mut Intellect, ctx: &ThinkContext, rng: &mut u64) 
 	}
 }
 
-/// Unreal `newRoamingDestination`. Without a navmesh (or no reachable point) the
-/// character idles and tries again next think.
+/// Unreal `newRoamingDestination`, anchored near the master when there is one (Kotlin
+/// `getAnchoredRoaming`). Without a navmesh (or no reachable point) the character idles and
+/// tries again next think.
 fn new_roaming_destination(intellect: &mut Intellect, ctx: &ThinkContext, rng: &mut u64) {
-	let destination = ctx
-		.nav
-		.and_then(|nav| nav.random_point_around(ctx.me.position.to_array(), ROAM_RADIUS, rng))
-		.map(mythic_math::Vector3::from_array);
+	let destination = ctx.nav.and_then(|nav| match ctx.me.master {
+		Some(master) => anchored_destination(nav, master, rng),
+		None => nav
+			.random_point_around(ctx.me.position.to_array(), ROAM_RADIUS, rng)
+			.map(mythic_math::Vector3::from_array),
+	});
 	match destination {
 		Some(destination) => {
 			intellect.decision.goal = Goal::Roam { destination };
@@ -142,12 +148,39 @@ fn new_roaming_destination(intellect: &mut Intellect, ctx: &ThinkContext, rng: &
 	}
 }
 
+/// A navmesh point `ANCHOR_MIN_DISTANCE`..`ANCHOR_MAX_DISTANCE` m from `master` in a random
+/// direction (snapped to the nearest navmesh point near there).
+fn anchored_destination(nav: &mythic_nav::NavMesh, master: mythic_math::Vector3, rng: &mut u64) -> Option<mythic_math::Vector3> {
+	let angle = next_unit(rng) * std::f32::consts::TAU;
+	let distance = ANCHOR_MIN_DISTANCE + next_unit(rng) * (ANCHOR_MAX_DISTANCE - ANCHOR_MIN_DISTANCE);
+	let candidate = [master.x + angle.cos() * distance, master.y + angle.sin() * distance, master.z];
+	nav.nearest_point(candidate, ANCHOR_SNAP_EXTENTS)
+		.map(mythic_math::Vector3::from_array)
+}
+
+/// How far an anchored destination may move to reach the navmesh, m (half extents).
+const ANCHOR_SNAP_EXTENTS: [f32; 3] = [2.0, 2.0, 4.0];
+
+/// The next value in [0, 1) from xorshift64 state `rng` (advanced in place).
+fn next_unit(rng: &mut u64) -> f32 {
+	if *rng == 0 {
+		*rng = 0x9E37_79B9_7F4A_7C15;
+	}
+	let mut x = *rng;
+	x ^= x << 13;
+	x ^= x >> 7;
+	x ^= x << 17;
+	*rng = x;
+	(x >> 40) as f32 / (1u64 << 24) as f32
+}
+
 #[cfg(test)]
 mod tests {
 	use super::super::knowledge::perceive;
 	use super::super::test_support::*;
 	use super::*;
-	use crate::AiProfile;
+	use crate::{AiProfile, Observer};
+	use mythic_math::Vector3;
 
 	fn decide(intellect: &mut Intellect, ctx: &ThinkContext) {
 		// Derive the rng from the mind's state so repeated decisions draw different points.
@@ -260,5 +293,28 @@ mod tests {
 		let Goal::Roam { destination: second } = i.decision.goal else { panic!() };
 		assert_ne!(first, second);
 		assert_eq!(i.actuation.status, GoalStatus::Pursuing);
+	}
+
+	#[test]
+	fn a_character_with_a_master_roams_near_it() {
+		let factions = factions();
+		let nav = flat_nav();
+		let master = Vector3::new(15.0, -10.0, 0.0);
+		let me = Observer {
+			master: Some(master),
+			..observer(AiProfile::default())
+		};
+		let mut rng = 11u64;
+		for _ in 0..50 {
+			let mut i = Intellect::default();
+			perceive(&mut i.knowledge, &context(me, &[], &factions, Some(&nav)));
+			update_decision(&mut i, &context(me, &[], &factions, Some(&nav)), &mut rng);
+			let Goal::Roam { destination } = i.decision.goal else { panic!("{:?}", i.decision.goal) };
+			let distance = destination.horizontal_distance(master);
+			assert!(
+				(ANCHOR_MIN_DISTANCE - 0.01..=ANCHOR_MAX_DISTANCE + 0.01).contains(&distance),
+				"{distance} m from the master"
+			);
+		}
 	}
 }

@@ -57,6 +57,8 @@ pub enum Purpose {
 		order: crate::zones::ZoneOrder,
 		end: Vector3,
 	},
+	/// A summon's or obstacle's placement in front of its user (`summons::resolve`).
+	Place(crate::summons::PlacementRay),
 }
 
 /// A horizontal (XY) wedge: from `origin` within `half_angle` (radians) of the unit

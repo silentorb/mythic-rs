@@ -78,6 +78,13 @@ pub enum EffectKind {
 	/// Passive: while held (and its conditions met), the holder is hidden from enemies'
 	/// AI perception (Kotlin `invisible`, Unreal `Tag_Actor_Invisible_To_Enemies`).
 	Hidden,
+	/// Summon an AI character of definition `character` (indexes `Definitions.characters`)
+	/// `range` m in front of the user, its master, for `duration` s (Kotlin `summon` with
+	/// `spawnsCharacter`; Unreal `USummonEffect`). See docs/features/summons.md.
+	Summon { character: usize, duration: f64, range: f32 },
+	/// Stand a box obstacle of `size` (width, height, depth, m) on the ground `range` m in
+	/// front of the user, facing it, for `duration` s (Kotlin's ice wall).
+	Obstacle { size: [f32; 3], duration: f64, range: f32 },
 }
 
 /// A missile's detonation: every living body within `radius` m takes its damage scaled by
@@ -298,6 +305,8 @@ struct RawEffect {
 	fuse: Option<f32>,
 	blast_radius: Option<f32>,
 	falloff: Option<f32>,
+	character: Option<String>,
+	size: Option<[f32; 3]>,
 }
 
 #[derive(Deserialize)]
@@ -428,6 +437,8 @@ fn check_fields(at: &Where, raw: &RawEffect, allowed: &[&str]) -> Result<(), Def
 		("fuse", raw.fuse.is_some()),
 		("blast_radius", raw.blast_radius.is_some()),
 		("falloff", raw.falloff.is_some()),
+		("character", raw.character.is_some()),
+		("size", raw.size.is_some()),
 	];
 	for (field, is_present) in present {
 		if is_present && !allowed.contains(&field) {
@@ -465,15 +476,27 @@ fn parse_damages(
 	Ok(DamageParts::from_slice(&parts).expect("part count checked"))
 }
 
+/// Ids effects may name: accessories, granted tags and characters (document order).
+#[derive(Clone, Copy)]
+struct Names<'a> {
+	accessories: &'a [String],
+	tags: &'a [String],
+	characters: &'a [String],
+}
+
 fn parse_effect(
 	at: &Where,
 	raw: &RawEffect,
 	registry: &StatRegistry,
 	types: &[DamageTypeDefinition],
 	skills: &SkillsDefinition,
-	ids: &[String],
-	tag_names: &[String],
+	names: &Names,
 ) -> Result<EffectDefinition, DefinitionError> {
+	let Names {
+		accessories: ids,
+		tags: tag_names,
+		characters: character_ids,
+	} = *names;
 	let trigger = parse_trigger(&raw.trigger).ok_or_else(|| at.err(format!("unknown trigger '{}'", raw.trigger)))?;
 	let (kind, allowed_triggers): (EffectKind, &[Trigger]) = match raw.kind.as_str() {
 		"modifier" => {
@@ -656,6 +679,37 @@ fn parse_effect(
 				&[Trigger::Primary, Trigger::Secondary],
 			)
 		}
+		"summon" => {
+			check_fields(at, raw, &["character", "duration", "range"])?;
+			let target = required(at, "character", &raw.character)?;
+			let character = character_ids
+				.iter()
+				.position(|id| *id == target)
+				.ok_or_else(|| at.err(format!("unknown character '{target}'")))?;
+			(
+				EffectKind::Summon {
+					character,
+					duration: positive(at, "duration", required(at, "duration", &raw.duration)?)?,
+					range: positive_f32(at, "range", &raw.range)?,
+				},
+				&[Trigger::Primary, Trigger::Secondary],
+			)
+		}
+		"obstacle" => {
+			check_fields(at, raw, &["size", "duration", "range"])?;
+			let size = required(at, "size", &raw.size)?;
+			if !size.iter().all(|v| v.is_finite() && *v > 0.0) {
+				return Err(at.err("'size' must be three positive numbers (width, height, depth)"));
+			}
+			(
+				EffectKind::Obstacle {
+					size,
+					duration: positive(at, "duration", required(at, "duration", &raw.duration)?)?,
+					range: positive_f32(at, "range", &raw.range)?,
+				},
+				&[Trigger::Primary, Trigger::Secondary],
+			)
+		}
 		other => return Err(at.err(format!("unknown kind '{other}'"))),
 	};
 	if !allowed_triggers.contains(&trigger) {
@@ -811,7 +865,8 @@ fn parse_conditions(
 }
 
 /// An effect's `skills`: declared skills, each once, on a kind with something to scale
-/// (attack damage, a resource amount, or a timed `add_accessory`'s duration).
+/// (attack damage, a resource amount, or a timed `add_accessory`'s, summon's or obstacle's
+/// duration).
 fn parse_effect_skills(
 	at: &Where,
 	raw: &RawEffect,
@@ -828,6 +883,8 @@ fn parse_effect_skills(
 			| EffectKind::Missile { .. }
 			| EffectKind::ModifyResource { .. }
 			| EffectKind::AddAccessory { duration: Some(_), .. }
+			| EffectKind::Summon { .. }
+			| EffectKind::Obstacle { .. }
 	);
 	if !scalable {
 		return Err(at.err(format!("kind '{}' has nothing for skills to scale", raw.kind)));
@@ -886,6 +943,7 @@ pub fn parse_accessories(
 	types: &[DamageTypeDefinition],
 	skills: &SkillsDefinition,
 	categories: &[ActionCategoryDefinition],
+	character_ids: &[String],
 ) -> Result<(Vec<AccessoryDefinition>, Vec<String>), DefinitionError> {
 	let raw: RawDocument = serde_json::from_slice(bytes).map_err(|e| error(e.to_string()))?;
 	let ids: Vec<String> = raw.accessories.iter().map(|a| a.id.clone()).collect();
@@ -936,8 +994,11 @@ pub fn parse_accessories(
 					registry,
 					types,
 					skills,
-					&ids,
-					&tag_names,
+					&Names {
+						accessories: &ids,
+						tags: &tag_names,
+						characters: character_ids,
+					},
 				)
 			})
 			.collect::<Result<Vec<_>, _>>()?;

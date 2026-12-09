@@ -39,8 +39,10 @@ All numbers are `f64`. Tick effects apply `rate × dt` directly, with **no accum
 | `hidden` | — (optional `conditions`, tested on the holder) | `passive`: hides the holder from enemies' AI ([statuses](statuses.md)) |
 | `damage` | `damages`, `interval` (s, > 0) | `tick`: periodic damage through the damage pipeline, credited to the accessory's source ([hazards](hazards.md)) |
 | `zone` | `radius`, `duration`, `status` (accessory), `refresh`, `place` (`self`/`aim` + `range`/`target`); optional `conditions` | `primary`, `secondary`: places a hazard zone ([hazards](hazards.md)) |
+| `summon` | `character` (definition), `duration` (s, > 0), `range` (m, > 0) | `primary`, `secondary`: summons an AI character serving the user, in front of it ([summons](summons.md)) |
+| `obstacle` | `size` (width, height, depth, m, > 0), `duration`, `range` | `primary`, `secondary`: stands a timed box in front of the user ([summons](summons.md)) |
 
-`cost` (`[{resource, amount ≥ 0}]`) and `cooldown` (seconds ≥ 0) are only allowed on `primary`/`secondary` effects. `skills` (optional) names skills whose holder's levels scale the effect's damage, `modify_resource` amount or timed `add_accessory` duration when it applies, on activation and on addition/removal ([skills](skills.md)). It isn't allowed on kinds with nothing to scale. Self kinds always apply to the holder. The attack kinds `melee` and `missile` act on the world: the accessory runtime only checks, pays and starts the cooldown, and the sim dispatches them ([combat](combat.md#attacks)). `EffectKind::attack_range()` gives their reach (AI weapon choice).
+`cost` (`[{resource, amount ≥ 0}]`) and `cooldown` (seconds ≥ 0) are only allowed on `primary`/`secondary` effects. `skills` (optional) names skills whose holder's levels scale the effect's damage, `modify_resource` amount, or timed `add_accessory`, `summon` or `obstacle` duration when it applies, on activation and on addition/removal ([skills](skills.md)). It isn't allowed on kinds with nothing to scale. Self kinds always apply to the holder. The attack kinds `melee` and `missile` act on the world: the accessory runtime only checks, pays and starts the cooldown, and the sim dispatches them ([combat](combat.md#attacks)). `EffectKind::attack_range()` gives their reach (AI weapon choice).
 
 ### Duplicates (`on_duplicate`)
 
@@ -168,7 +170,7 @@ Who an effect reaches, and who it may reach. This is a "best of" Marloth Unreal'
 | Unreal `targetActor` | A chosen target on `raycast` |
 | Unreal `area` | `area` |
 | Unreal and Kotlin `projectile` | Attacks (`missile`); area missiles come later |
-| Unreal and Kotlin `inFront` | Summon placement, later |
+| Unreal and Kotlin `inFront` | `summon` and `obstacle` placement, `range` m ahead ([summons](summons.md)) |
 | Unreal `UEffectCondition` list | `conditions` (`relationship` now; tags later) |
 
 ## Unreal mapping
@@ -186,7 +188,7 @@ Who an effect reaches, and who it may reach. This is a "best of" Marloth Unreal'
 
 ## Not yet
 
-- `inFront` placement (summons), homing missiles, bouncing missiles.
+- Homing missiles, bouncing missiles.
 - Condition kinds beyond `relationship` and `tags` (e.g. Unreal's `UIsMovingCondition`).
 - `population` triggers, montages/animation-timed hits, third-person attachment visuals, and AI using non-attack abilities (such as dash).
 

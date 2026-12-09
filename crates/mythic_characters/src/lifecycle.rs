@@ -50,6 +50,8 @@ pub fn create_character(
 		faction: definition.faction,
 		last_used_category: None,
 		life: Life::Alive,
+		master: None,
+		lifetime: None,
 	};
 	let next_id = &mut world.ids.next_accessory;
 	for &accessory in &definition.accessories {
@@ -138,6 +140,29 @@ pub fn despawn_body(world: &mut World, body: BodyId) -> Result<(), SimError> {
 	Ok(())
 }
 
+/// Remove a character with every body linked to it (its body and any corpse) and the AI
+/// controllers possessing those bodies, minds included; a player controller is left
+/// without a body. Returns the removed bodies, for the caller's `BodyRemoved` events.
+/// Used to dismiss summons (`combat::summons`); other characters persist.
+pub fn remove_character(world: &mut World, character: CharacterId) -> Result<Vec<BodyId>, SimError> {
+	let index = world
+		.characters
+		.iter()
+		.position(|c| c.id == character)
+		.ok_or(SimError::UnknownCharacter)?;
+	world.characters.remove(index);
+	let bodies: Vec<BodyId> = world.bodies.iter().filter(|b| b.character == character).map(|b| b.id).collect();
+	world.bodies.retain(|b| b.character != character);
+	let possessing = |c: &Controller| c.body.is_some_and(|b| bodies.contains(&b));
+	world
+		.controllers
+		.retain(|c| !(possessing(c) && matches!(c.kind, ControllerKind::Ai(_))));
+	for controller in world.controllers.iter_mut().filter(|c| c.body.is_some_and(|b| bodies.contains(&b))) {
+		controller.body = None;
+	}
+	Ok(bodies)
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
@@ -204,6 +229,25 @@ mod tests {
 		let respawned = spawn_body(&mut world, character, Pose::default()).unwrap();
 		assert_ne!(respawned, body);
 		assert_eq!(world.character(character).unwrap().body, Some(respawned));
+	}
+
+	#[test]
+	fn remove_character_takes_its_bodies_and_ai_controller() {
+		let defs = shipped_definitions();
+		let mut world = World::default();
+		let kept = create_character(&mut world, &defs, "wanderer").unwrap();
+		let kept_body = spawn_body(&mut world, kept, Pose::default()).unwrap();
+		let character = create_character(&mut world, &defs, "wanderer").unwrap();
+		let body = spawn_body(&mut world, character, Pose::default()).unwrap();
+		let controller = create_ai_controller(&mut world);
+		possess(&mut world, controller, body).unwrap();
+
+		assert_eq!(remove_character(&mut world, character), Ok(vec![body]));
+		assert!(world.character(character).is_none());
+		assert!(world.body(body).is_none());
+		assert!(world.controller(controller).is_none());
+		assert_eq!(world.body(kept_body).unwrap().character, kept);
+		assert_eq!(remove_character(&mut world, character), Err(SimError::UnknownCharacter));
 	}
 
 	#[test]

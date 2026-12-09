@@ -156,7 +156,8 @@ pub fn skill_multiplier(stats: &StatBlock, definitions: &Definitions, skills: &[
 }
 
 /// `kind` with its skill-scaled numbers multiplied: attack damage parts, a
-/// `modify_resource` amount and an `add_accessory` duration. Other kinds are unchanged.
+/// `modify_resource` amount, and an `add_accessory`, `summon` or `obstacle` duration. Other
+/// kinds are unchanged.
 pub fn scale_kind(kind: EffectKind, multiplier: f64) -> EffectKind {
 	match kind {
 		EffectKind::Melee { damages, range, arc } => EffectKind::Melee {
@@ -188,6 +189,16 @@ pub fn scale_kind(kind: EffectKind, multiplier: f64) -> EffectKind {
 		EffectKind::AddAccessory { accessory, duration } => EffectKind::AddAccessory {
 			accessory,
 			duration: duration.map(|d| d * multiplier),
+		},
+		EffectKind::Summon { character, duration, range } => EffectKind::Summon {
+			character,
+			duration: duration * multiplier,
+			range,
+		},
+		EffectKind::Obstacle { size, duration, range } => EffectKind::Obstacle {
+			size,
+			duration: duration * multiplier,
+			range,
 		},
 		other => other,
 	}
@@ -280,11 +291,20 @@ pub fn relation(user: &Character, recipient: &Character, definitions: &Definitio
 	if user.id == recipient.id {
 		return Relation::Itself;
 	}
+	if master_linked(user, recipient) {
+		return Relation::Ally;
+	}
 	match mythic_factions::relationship(&definitions.factions, user.faction, recipient.faction) {
 		mythic_factions::Relationship::Ally => Relation::Ally,
 		mythic_factions::Relationship::Neutral => Relation::Neutral,
 		mythic_factions::Relationship::Enemy => Relation::Enemy,
 	}
+}
+
+/// Is either the other's master, or do both serve the same master? Master-linked characters
+/// are always allies, whatever their factions (docs/features/summons.md).
+pub fn master_linked(a: &Character, b: &Character) -> bool {
+	a.master == Some(b.id) || b.master == Some(a.id) || (a.master.is_some() && a.master == b.master)
 }
 
 /// Does `recipient` meet every one of an effect's `conditions`, used by `user`?
@@ -351,8 +371,9 @@ fn apply_instant_from(
 		EffectKind::Melee { .. } | EffectKind::Missile { .. } => {}
 		// Passive and tick kinds never reach here (validated at load).
 		EffectKind::Modifier { .. } | EffectKind::ResourceRate { .. } | EffectKind::Hidden | EffectKind::Damage { .. } => {}
-		// Zones act on the world; the sim places them after a successful use.
-		EffectKind::Zone { .. } => {}
+		// Zones, summons and obstacles act on the world; the sim places them after a
+		// successful use.
+		EffectKind::Zone { .. } | EffectKind::Summon { .. } | EffectKind::Obstacle { .. } => {}
 	}
 	Ok(())
 }

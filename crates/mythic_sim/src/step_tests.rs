@@ -1150,3 +1150,199 @@ fn burning_from_an_ally_does_not_hurt() {
 	a.run(2.1, false);
 	assert_eq!(a.health(ally), 100.0, "credited to an ally: harmless");
 }
+
+// ---- Summons and obstacles (docs/features/summons.md) ----
+
+const SUMMON: ActionCategoryId = ActionCategoryId(3);
+const WALL: ActionCategoryId = ActionCategoryId(4);
+
+/// The fixture plus:
+/// - `summon_pet` (category summon): a `pet` 1.6 m ahead for 2 s
+/// - `ice_wall` (category wall): a 4 × 2 × 0.2 m obstacle 2 m ahead for 1 s
+/// - a `pet` (no faction of its own; claws, combatant) and an unaligned `hermit`
+fn summon_arena() -> Arena {
+	patched_arena(|name, text| match name {
+		"action_categories" => text.replacen(
+			r#"{ "id": "mobility", "description": "Movement abilities (Shift / B)." }"#,
+			r#"{ "id": "mobility", "description": "Movement abilities (Shift / B)." }, { "id": "summon" }, { "id": "wall" }"#,
+			1,
+		),
+		"accessories" => text.replacen(
+			r#""accessories": ["#,
+			r#""accessories": [
+				{ "id": "summon_pet", "category": "summon", "effects": [ { "trigger": "primary", "kind": "summon",
+					"character": "pet", "duration": 2, "range": 1.6, "cooldown": 0.1 } ] },
+				{ "id": "ice_wall", "category": "wall", "effects": [ { "trigger": "primary", "kind": "obstacle",
+					"size": [4, 2, 0.2], "duration": 1, "range": 2 } ] },"#,
+			1,
+		),
+		"characters" => text
+			.replacen(
+				r#""accessories": ["stamina_regen", "sword", "missile_wand", "dash"]"#,
+				r#""accessories": ["stamina_regen", "sword", "missile_wand", "dash", "summon_pet", "ice_wall"]"#,
+				1,
+			)
+			.replacen(
+				r#""characters": ["#,
+				r#""characters": [ { "id": "pet", "accessories": ["claws"], "ai": { "combatant": true } }, { "id": "hermit" },"#,
+				1,
+			),
+		_ => text,
+	})
+}
+
+/// Summon a pet (two steps: the use, then the placement ray's answer); returns it and its body.
+fn summon_pet(a: &mut Arena) -> (CharacterId, BodyId) {
+	let events = a.press(SUMMON);
+	assert!(!events.iter().any(|e| matches!(e, SimEvent::BodySpawned { .. })), "placed when the ray resolves");
+	let events = a.step(None, false);
+	events
+		.iter()
+		.find_map(|e| match e {
+			SimEvent::BodySpawned { character, body, .. } => Some((*character, *body)),
+			_ => None,
+		})
+		.expect("a summon appears")
+}
+
+fn harms(a: &Arena, source: CharacterId, target: CharacterId) -> bool {
+	mythic_combat::damage::can_harm(&a.sim.world, a.sim.definitions.as_ref().unwrap(), Some(source), target)
+}
+
+#[test]
+fn a_summon_appears_in_front_of_its_master_and_serves_it() {
+	let mut a = summon_arena();
+	let (pet, body) = summon_pet(&mut a);
+	let record = a.sim.world.character(pet).unwrap();
+	assert_eq!(record.definition, "pet");
+	assert_eq!(record.master, Some(a.hero));
+	assert_eq!(record.faction, a.sim.world.character(a.hero).unwrap().faction);
+	assert!(record.lifetime.is_some_and(|l| l > 1.9 && l <= 2.0), "{:?}", record.lifetime);
+	let pose = a.sim.world.body(body).unwrap().pose;
+	assert!(pose.x.abs() < 1e-4 && (pose.y - 1.6).abs() < 1e-4 && pose.z.abs() < 1e-4, "{pose:?}");
+	assert!(a
+		.sim
+		.world
+		.controllers
+		.iter()
+		.any(|c| c.body == Some(body) && matches!(c.kind, ControllerKind::Ai(_))));
+}
+
+#[test]
+fn a_wall_in_the_way_clips_where_a_summon_appears() {
+	let mut a = summon_arena();
+	a.wall = Some(1.0);
+	let (_, body) = summon_pet(&mut a);
+	let y = a.sim.world.body(body).unwrap().pose.y;
+	assert!((y - (1.0 - CAPSULE_RADIUS)).abs() < 0.03, "{y}");
+}
+
+#[test]
+fn summons_are_dismissed_when_their_lifetime_ends() {
+	let mut a = summon_arena();
+	let (pet, body) = summon_pet(&mut a);
+	a.run(1.8, false);
+	assert!(a.sim.world.character(pet).is_some());
+	let events = a.run(0.3, false);
+	assert!(events.contains(&SimEvent::BodyRemoved { body }), "{events:?}");
+	assert!(!died(&events, pet), "dismissed, not killed");
+	assert!(a.sim.world.character(pet).is_none());
+	assert!(a.sim.world.body(body).is_none());
+	assert!(!a.sim.world.controllers.iter().any(|c| c.body == Some(body)));
+	// Every AI controller left belongs to a character that still exists.
+	assert_eq!(a.sim.world.controllers.len(), 1, "only the player's controller remains");
+}
+
+#[test]
+fn a_dead_summon_waits_out_its_corpse_then_takes_its_records_with_it() {
+	let mut a = summon_arena();
+	let (pet, body) = summon_pet(&mut a);
+	a.sim.queue_damage(pet, 1000.0);
+	assert!(died(&a.step(None, false), pet));
+	// Its 2 s lifetime doesn't run while dead: the corpse stays for CORPSE_LIFETIME.
+	a.run(2.5, false);
+	assert!(a.sim.world.body(body).is_some_and(|b| b.is_corpse()));
+	let events = a.run((CORPSE_LIFETIME - 2.5) as f32 + 0.1, false);
+	assert!(events.contains(&SimEvent::BodyRemoved { body }));
+	assert!(a.sim.world.character(pet).is_none());
+	assert_eq!(a.sim.world.controllers.len(), 1);
+}
+
+#[test]
+fn master_linked_characters_never_harm_each_other() {
+	let mut a = summon_arena();
+	let (pet, pet_body) = summon_pet(&mut a);
+	assert!(!harms(&a, a.hero, pet) && !harms(&a, pet, a.hero));
+	// The hero's sword sweeps through its pet unharmed.
+	a.sim.world.body_mut(pet_body).unwrap().pose.y = 1.2;
+	let before = a.health(pet);
+	a.press(MELEE);
+	a.step(None, false);
+	assert_eq!(a.health(pet), before);
+	// The master's enemies are the pet's.
+	let (monster, _) = a.spawn("wanderer", 5.0, 5.0, false);
+	assert!(harms(&a, pet, monster) && harms(&a, monster, pet));
+	// An unaligned master and its summons are allies too, and so are summons of one master.
+	let (hermit, _) = a.spawn("hermit", -5.0, 0.0, false);
+	let (first, _) = a.spawn("pet", -5.0, 2.0, false);
+	let (second, _) = a.spawn("pet", -5.0, 4.0, false);
+	for summon in [first, second] {
+		a.sim.world.character_mut(summon).unwrap().master = Some(hermit);
+	}
+	let (stray, _) = a.spawn("pet", -5.0, 6.0, false);
+	assert!(!harms(&a, hermit, first) && !harms(&a, first, hermit) && !harms(&a, first, second));
+	assert!(harms(&a, hermit, stray), "unaligned strangers are neutral");
+}
+
+#[test]
+fn dismissing_a_summon_leaves_what_it_owned_inert() {
+	let mut a = summon_arena();
+	let (pet, _) = summon_pet(&mut a);
+	let defs = a.sim.definitions.clone().unwrap();
+	let haste = mythic_definitions::accessories::accessory_index(&defs.accessories, "haste").unwrap();
+	// A long zone the pet placed, and a status it applied to its master.
+	a.sim.world.zones.push(mythic_world::Zone {
+		id: mythic_ids::ZoneId(99),
+		owner: pet,
+		position: Vector3::new(20.0, 20.0, 0.0),
+		radius: 1.0,
+		remaining: 10.0,
+		status: haste,
+		refresh: 0.5,
+		accessory: haste,
+		effect: 0,
+	});
+	let mythic_world::World { characters, ids, .. } = &mut a.sim.world;
+	let hero = characters.iter_mut().find(|c| c.id == a.hero).unwrap();
+	mythic_accessories::add_sourced(hero, &defs, &mut ids.next_accessory, haste, Some(10.0), Some(pet)).unwrap();
+	// `step` asserts no errors on every step.
+	a.run(2.5, false);
+	assert!(a.sim.world.character(pet).is_none());
+	assert_eq!(a.sim.zones().len(), 1, "the zone runs out its time");
+	assert!(a.holds(a.hero, "haste").is_some());
+}
+
+#[test]
+fn obstacles_stand_in_front_facing_their_user_then_expire() {
+	let mut a = summon_arena();
+	a.sim.world.body_mut(a.hero_body).unwrap().pose.yaw = std::f32::consts::FRAC_PI_2;
+	a.press(WALL);
+	assert!(a.sim.obstacles().is_empty(), "placed when the ray resolves");
+	a.step(None, false);
+	let obstacle = a.sim.obstacles()[0];
+	// Yaw π/2 faces −X.
+	assert!((obstacle.position.x + 2.0).abs() < 1e-4 && obstacle.position.y.abs() < 1e-4, "{obstacle:?}");
+	assert_eq!((obstacle.owner, obstacle.yaw, obstacle.size), (a.hero, std::f32::consts::FRAC_PI_2, [4.0, 2.0, 0.2]));
+	a.run(1.0, false);
+	assert!(a.sim.obstacles().is_empty());
+}
+
+#[test]
+fn an_obstacle_stops_short_of_a_wall_by_half_its_depth() {
+	let mut a = summon_arena();
+	a.wall = Some(1.5);
+	a.press(WALL);
+	a.step(None, false);
+	let y = a.sim.obstacles()[0].position.y;
+	assert!((y - 1.4).abs() < 0.03, "{y}");
+}

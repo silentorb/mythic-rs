@@ -62,7 +62,7 @@ At the start of each step, `attacks::resolve` matches the stored results to last
 
 `apply_damage(world, defs, target, damages: &DamageParts, source, events) -> Result<DamageOutcome, SimError>`. A blow is 1 to 4 typed parts; the types and their resistances are data ([damage types](damage-types.md)).
 
-1. `Ignored` when the target is dead or `!can_harm(source, target)`: self, or `Relationship::Ally`. A `None` source (debug, environment) harms anyone.
+1. `Ignored` when the target is dead or `!can_harm(source, target)`: self, or an ally (`mythic_accessories::relation`: same or allied faction, or master-linked, as a summon and its master are; [summons](summons.md)). A `None` source (debug, environment) harms anyone.
 2. Each part is reduced by its type's resisting attributes: `amount × Π (1 − min(r, 100) / 100)`, floored at 0. Untyped parts are not resisted. `Ignored` when the total is ≤ 0.
 3. `mythic_characters::stat_ops::modify_resource(health, −total)` (clamped at 0), once per blow. Pushes one `Damaged { target, source, damage_type, amount }` per part that removed health; when health bottoms out, the parts share the clamped total in proportion.
 4. `previous > 0 && current ≤ 0` calls `life::kill`, which returns `Dealt { amount, killed: true }`.
@@ -86,17 +86,17 @@ While dead or a corpse:
    - detach the corpse (`character.body = None`; the corpse keeps `Body.character` for presentation);
    - `spawn_body` at `Player.spawn`, `possess` with the player's controller;
    - push `BodySpawned { body, character, pose }`.
-2. Counts down corpse timers and `despawn_body`s the expired, pushing `BodyRemoved { body }`.
+2. Counts down corpse timers and `despawn_body`s the expired, pushing `BodyRemoved { body }`. A summon's corpse takes its character and AI controller with it (`lifecycle::remove_character`; [summons](summons.md)).
 
 `mythic_characters::lifecycle::despawn_body` clears `character.body` only if it still points at that body, so removing an old corpse never unlinks the respawned body.
 
 ## Step order
 
 `Sim::step`:
-1. clear events; `attacks::resolve` (last step's results); queued debug damage
+1. clear events; `attacks::resolve` (last step's results), then placing resolved summons and obstacles ([summons](summons.md)); queued debug damage
 2. apply body reports
 3. `life::update`
-4. `accessories::update_all_due`, then due periodic damage (`damage::apply_due`), then `zones::update` ([hazards](hazards.md))
+4. `accessories::update_all_due`, then due periodic damage (`damage::apply_due`), then `zones::update` ([hazards](hazards.md)), then `summons::update` (summon lifetimes and dismissal, obstacles)
 5. player category activations (dispatching attacks)
 6. AI (`update_ai`; thinks may emit `ActionRequest`s), then AI activations
 7. `missiles::advance` (gravity, fuses, resting, range-spent detonations)
@@ -106,7 +106,7 @@ While dead or a corpse:
 ## Views and events (host)
 
 - `Sim::events()`: `SimEvent`s from the last step, including `Affected { source, target, accessory }` when a recipient effect lands.
-- `Sim::missiles()`.
+- `Sim::missiles()`, `Sim::zones()` ([hazards](hazards.md)), `Sim::obstacles()` ([summons](summons.md)).
 - `Sim::queries()`.
 - `Sim::player_view(player) -> Option<PlayerView>`: `{ character, health, health_max, stamina, stamina_max, alive, respawn_in, categories[8] { definition, cooldown fraction }, category_count, wielded (definition index), hidden }`. `Sim::is_hidden(character)` tells whether any character holds a [`hidden` status](statuses.md). The cooldown fraction is the largest `remaining / cooldown` over the category's active accessory's activated effects ([action categories](action-categories.md#views)).
 - `Sim::queue_damage(character, amount)`: sourceless, untyped damage at the next step start (automation and debug).

@@ -28,7 +28,7 @@ Queries:
 
 | Call | Detour | Use |
 |---|---|---|
-| `nearest_point(p, half_extents)` | `findNearestPoly` | Snap targets (flee). |
+| `nearest_point(p, half_extents)` | `findNearestPoly` | Snap targets (flee, roaming near a master, grounding summons and obstacles). |
 | `random_point_around(center, radius, &mut rng)` | `findRandomPointAroundCircle` | Roam and flee fallback. Deterministic: the shim draws from the caller's xorshift64 state. |
 | `raycast_clear(from, to)` | `dtNavMeshQuery::raycast` | Line of sight (approximate: walls cut the mesh). `None` when `from` is off the mesh. |
 | `debug_triangles()` | detail mesh | Debug overlay. |
@@ -48,6 +48,10 @@ The sim, not Detour, owns movement. The host moves bodies with collision, so eac
 2. The AI's `NavRequest`s go to `request_move` / `reset_move`. A rejected request reads as `Failed`.
 3. `update(dt)`.
 4. Steering reads `agent_velocity`. That is DetourCrowd's **desired velocity after avoidance (`nvel`), before its acceleration limit**: bodies accelerate through locomotion, and the agent's own velocity is overwritten from the body every step, so it would never build up.
+
+## Not yet
+
+- **Dynamic obstacles.** The navmesh is built once and never changes, so timed obstacles ([summons](summons.md)) don't carve it: AI paths ignore them, and crowd steering and the host's collision slide bodies along them. Carving them (for example DetourTileCache obstacles on a tiled build, or rebuilding the tiles they touch) is planned as its own step (CompuQuest porting gap C12).
 
 ## Testing
 

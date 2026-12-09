@@ -152,6 +152,18 @@ typedef struct MythicZoneView {
 	float remaining; /* seconds left */
 } MythicZoneView;
 
+/* A timed obstacle (an "obstacle" effect's box): the host mirrors it as a world collider
+ * while it is listed. */
+typedef struct MythicObstacleView {
+	uint32_t obstacle_id;
+	uint32_t owner_id; /* the character whose effect placed it */
+	int32_t accessory_index; /* placing accessory definition (mythic_sim_accessory_definition_id) */
+	float x, y, z; /* the middle of its base, on the ground */
+	float yaw; /* facing, as a body's yaw: width across it, depth along it */
+	float width, height, depth;
+	float remaining; /* seconds left */
+} MythicObstacleView;
+
 typedef struct MythicCategoryView {
 	int32_t definition; /* the category's active accessory definition index, -1 = none held */
 	float cooldown; /* remaining fraction, 0 = ready */
@@ -214,6 +226,7 @@ MythicStatus mythic_sim_step(
 MythicStatus mythic_sim_events(const MythicSim *sim, const MythicEvent **out_events, size_t *out_count);
 MythicStatus mythic_sim_missiles(const MythicSim *sim, const MythicMissileView **out_missiles, size_t *out_count);
 MythicStatus mythic_sim_zones(const MythicSim *sim, const MythicZoneView **out_zones, size_t *out_count);
+MythicStatus mythic_sim_obstacles(const MythicSim *sim, const MythicObstacleView **out_obstacles, size_t *out_count);
 /* HUD state for a player's character. */
 MythicStatus mythic_sim_player_view(const MythicSim *sim, uint32_t player_id, MythicPlayerView *out_view);
 /* A body's character state (automation/debug). */

@@ -42,6 +42,7 @@ thread_local! {
     static EVENT_BUF: RefCell<Vec<MythicEvent>> = const { RefCell::new(Vec::new()) };
     static MISSILE_BUF: RefCell<Vec<MythicMissileView>> = const { RefCell::new(Vec::new()) };
     static ZONE_BUF: RefCell<Vec<MythicZoneView>> = const { RefCell::new(Vec::new()) };
+    static OBSTACLE_BUF: RefCell<Vec<MythicObstacleView>> = const { RefCell::new(Vec::new()) };
     static SNAPSHOT_BUF: RefCell<Vec<MythicSnapshotEntity>> = const { RefCell::new(Vec::new()) };
     static COMMAND_BUF: RefCell<Vec<MythicBodyCommand>> = const { RefCell::new(Vec::new()) };
     static INPUT_SCRATCH: RefCell<Vec<PlayerInput>> = const { RefCell::new(Vec::new()) };
@@ -663,6 +664,60 @@ pub unsafe extern "C" fn mythic_sim_zones(
             remaining: z.remaining as f32,
         }));
         *out_zones = b.as_ptr();
+        *out_count = b.len();
+    });
+    STATUS_OK
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct MythicObstacleView {
+    pub obstacle_id: u32,
+    /// The character whose effect placed it.
+    pub owner_id: u32,
+    /// Accessory definition index of the placing effect (`mythic_sim_accessory_definition_id`).
+    pub accessory_index: i32,
+    /// The middle of its base, on the ground.
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    /// Facing, as a body's yaw: width across it, depth along it.
+    pub yaw: f32,
+    pub width: f32,
+    pub height: f32,
+    pub depth: f32,
+    /// Seconds left.
+    pub remaining: f32,
+}
+
+/// Timed obstacles in the world; valid until the next call on this thread.
+#[no_mangle]
+pub unsafe extern "C" fn mythic_sim_obstacles(
+    sim: *const MythicSim,
+    out_obstacles: *mut *const MythicObstacleView,
+    out_count: *mut usize,
+) -> c_int {
+    clear_last_error();
+    if sim.is_null() || out_obstacles.is_null() || out_count.is_null() {
+        return invalid("null obstacles argument");
+    }
+    OBSTACLE_BUF.with(|buf| {
+        let mut b = buf.borrow_mut();
+        b.clear();
+        b.extend((*sim).inner.obstacles().iter().map(|o| MythicObstacleView {
+            obstacle_id: o.id.0,
+            owner_id: o.owner.0,
+            accessory_index: o.accessory as i32,
+            x: o.position.x,
+            y: o.position.y,
+            z: o.position.z,
+            yaw: o.yaw,
+            width: o.size[0],
+            height: o.size[1],
+            depth: o.size[2],
+            remaining: o.remaining as f32,
+        }));
+        *out_obstacles = b.as_ptr();
         *out_count = b.len();
     });
     STATUS_OK
@@ -1372,6 +1427,34 @@ mod tests {
             assert_eq!(std::ffi::CStr::from_ptr(physical).to_str(), Ok("physical"));
             assert!(mythic_sim_damage_type_id(sim, 1).is_null());
             assert!(mythic_sim_damage_type_id(sim, MYTHIC_DAMAGE_UNTYPED).is_null());
+            mythic_sim_destroy(sim);
+        }
+    }
+
+    #[test]
+    fn obstacles_view_reports_each_obstacle() {
+        unsafe {
+            let mut sim: *mut MythicSim = ptr::null_mut();
+            assert_eq!(mythic_sim_create(&mut sim), STATUS_OK);
+            (*sim).inner.world.obstacles.push(mythic_world::Obstacle {
+                id: mythic_ids::ObstacleId(7),
+                owner: CharacterId(2),
+                accessory: 3,
+                effect: 0,
+                position: Vector3::new(1.0, 2.0, 3.0),
+                yaw: 0.5,
+                size: [4.4, 1.7, 0.2],
+                remaining: 4.5,
+            });
+            let mut views: *const MythicObstacleView = ptr::null();
+            let mut count = 0usize;
+            assert_eq!(mythic_sim_obstacles(sim, &mut views, &mut count), STATUS_OK);
+            assert_eq!(count, 1);
+            let view = *views;
+            assert_eq!((view.obstacle_id, view.owner_id, view.accessory_index), (7, 2, 3));
+            assert_eq!((view.x, view.y, view.z, view.yaw), (1.0, 2.0, 3.0, 0.5));
+            assert_eq!((view.width, view.height, view.depth, view.remaining), (4.4, 1.7, 0.2, 4.5));
+            assert_eq!(mythic_sim_obstacles(sim, ptr::null_mut(), &mut count), STATUS_INVALID_ARGUMENT);
             mythic_sim_destroy(sim);
         }
     }

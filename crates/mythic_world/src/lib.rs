@@ -15,7 +15,7 @@ use mythic_definitions::action_categories::ActionCategoryId;
 use mythic_definitions::accessories::Blast;
 use mythic_definitions::tags::TagCounts;
 use mythic_factions::FactionId;
-use mythic_ids::{AccessoryId, BodyId, CharacterId, ControllerId, IdCounters, MissileId, PlayerId, ZoneId};
+use mythic_ids::{AccessoryId, BodyId, CharacterId, ControllerId, IdCounters, MissileId, ObstacleId, PlayerId, ZoneId};
 use mythic_math::Vector3;
 use mythic_resourceful::{Modifier, StatBlock};
 
@@ -63,6 +63,25 @@ pub struct Zone {
 	pub effect: usize,
 }
 
+/// A timed obstacle (an `obstacle` effect's box): the host mirrors it as a world collider.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Obstacle {
+	pub id: ObstacleId,
+	/// The character whose effect placed it.
+	pub owner: CharacterId,
+	/// The placing effect (accessory definition and effect index).
+	pub accessory: usize,
+	pub effect: usize,
+	/// The middle of its base, on the ground.
+	pub position: Vector3,
+	/// Facing, as a body's yaw: its width runs across it, its depth along it.
+	pub yaw: f32,
+	/// Width, height, depth (m).
+	pub size: [f32; 3],
+	/// Seconds left.
+	pub remaining: f64,
+}
+
 /// RH Z-up pose. `yaw` is counter-clockwise about +Z (0 faces +Y); `pitch` is
 /// about the body's right axis, positive looks up.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -105,6 +124,11 @@ pub struct Character {
 	/// that category's active one). `None` until the first category use.
 	pub last_used_category: Option<ActionCategoryId>,
 	pub life: Life,
+	/// The character that summoned it (see `combat::summons`); master-linked characters
+	/// are always allies.
+	pub master: Option<CharacterId>,
+	/// Seconds until a summon is dismissed; counts down only while alive. `None` = no limit.
+	pub lifetime: Option<f64>,
 }
 
 /// Alive, or dead with the timers that follow death (see `combat::life`).
@@ -186,6 +210,7 @@ pub struct World {
 	pub controllers: Vec<Controller>,
 	pub missiles: Vec<Missile>,
 	pub zones: Vec<Zone>,
+	pub obstacles: Vec<Obstacle>,
 	pub ids: IdCounters,
 }
 

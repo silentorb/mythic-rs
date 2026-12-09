@@ -486,6 +486,15 @@ fn skills_scale_resource_amounts_and_durations_on_use() {
 }
 
 #[test]
+fn skills_scale_summon_and_obstacle_durations() {
+	use mythic_definitions::accessories::EffectKind;
+	let summon = EffectKind::Summon { character: 0, duration: 10.0, range: 1.6 };
+	assert_eq!(scale_kind(summon, 1.3), EffectKind::Summon { character: 0, duration: 13.0, range: 1.6 });
+	let obstacle = EffectKind::Obstacle { size: [1.0, 2.0, 0.2], duration: 5.0, range: 2.0 };
+	assert_eq!(scale_kind(obstacle, 0.7), EffectKind::Obstacle { size: [1.0, 2.0, 0.2], duration: 3.5, range: 2.0 });
+}
+
+#[test]
 fn a_duration_scaled_to_nothing_adds_nothing() {
 	let defs = skilled();
 	let mut world = World::default();

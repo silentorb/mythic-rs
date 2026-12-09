@@ -304,16 +304,25 @@ pub fn load_definitions(documents: &[DataDocument]) -> Result<Definitions, Defin
 	let damage_types = parse_damage_types(find_document(documents, DAMAGE_TYPES_DOCUMENT)?, &stats)?;
 	let skills = parse_skills(find_document(documents, SKILLS_DOCUMENT)?, &stats)?;
 	let action_categories = parse_action_categories(find_document(documents, ACTION_CATEGORIES_DOCUMENT)?)?;
+	// Characters name accessories and summon effects name characters: accessories resolve
+	// character ids by their order in the document, which `parse_characters` keeps.
+	let characters_bytes = find_document(documents, CHARACTERS_DOCUMENT)?;
+	let character_ids: Vec<String> = serde_json::from_slice::<RawCharactersDocument>(characters_bytes)
+		.map_err(|e| error(CHARACTERS_DOCUMENT, e.to_string()))?
+		.characters
+		.into_iter()
+		.map(|c| c.id)
+		.collect();
 	let (accessories, tags) = parse_accessories(
 		find_document(documents, ACCESSORIES_DOCUMENT)?,
 		&stats,
 		&damage_types,
 		&skills,
 		&action_categories,
+		&character_ids,
 	)?;
 	let factions = parse_factions(find_document(documents, FACTIONS_DOCUMENT)?)?;
-	let characters =
-		parse_characters(find_document(documents, CHARACTERS_DOCUMENT)?, &stats, &accessories, &factions)?;
+	let characters = parse_characters(characters_bytes, &stats, &accessories, &factions)?;
 	Ok(Definitions {
 		stats,
 		damage_types,
@@ -875,6 +884,52 @@ mod tests {
 		assert!(one(&format!(r#"{{"trigger": "primary", {missile}, "blast_radius": 2, "falloff": 1.5}}"#)).contains("'falloff' must be in [0, 1]"));
 		assert!(one(&format!(r#"{{"trigger": "primary", {missile}, "pitch": 120}}"#)).contains("'pitch' must be in [-90, 90]"));
 		assert!(one(&format!(r#"{{"trigger": "primary", {missile}, "gravity": -1}}"#)).contains("'gravity' must not be negative"));
+	}
+
+	#[test]
+	fn summons_and_obstacles_parse() {
+		use accessories::{accessory_index, EffectKind};
+		let defs = load_with_accessories(
+			MIN_STATS,
+			r#"{"accessories": [
+				{"id": "call", "effects": [{"trigger": "primary", "kind": "summon", "character": "pet",
+					"duration": 19, "range": 1.6, "skills": ["sk_a"], "cooldown": 5}]},
+				{"id": "wall", "effects": [{"trigger": "secondary", "kind": "obstacle", "size": [4.4, 1.7, 0.2],
+					"duration": 5, "range": 1.6}]}
+			]}"#,
+			// The summoner comes before the character it summons, and holds the accessory.
+			r#"{"characters": [{"id": "caller", "accessories": ["call"]}, {"id": "pet"}]}"#,
+		)
+		.unwrap();
+		let get = |id: &str| &defs.accessories[accessory_index(&defs.accessories, id).unwrap()];
+		assert_eq!(get("call").effects[0].kind, EffectKind::Summon { character: 1, duration: 19.0, range: 1.6 });
+		assert_eq!(defs.characters[1].id, "pet");
+		assert_eq!(get("call").effects[0].skills.len(), 1);
+		assert_eq!(get("wall").effects[0].kind, EffectKind::Obstacle { size: [4.4, 1.7, 0.2], duration: 5.0, range: 1.6 });
+	}
+
+	#[test]
+	fn invalid_summon_data_fails_with_context() {
+		let chars = r#"{"characters": [{"id": "pet"}]}"#;
+		let one = |effect: &str| {
+			err_message(load_with_accessories(
+				MIN_STATS,
+				&format!(r#"{{"accessories": [{{"id": "a", "effects": [{effect}]}}]}}"#),
+				chars,
+			))
+		};
+		let summon = r#""kind": "summon", "duration": 5, "range": 1"#;
+		assert!(one(&format!(r#"{{"trigger": "primary", {summon}, "character": "nope"}}"#)).contains("accessory 'a' effect 0: unknown character 'nope'"));
+		assert!(one(&format!(r#"{{"trigger": "primary", {summon}}}"#)).contains("missing 'character'"));
+		assert!(one(&format!(r#"{{"trigger": "passive", {summon}, "character": "pet"}}"#)).contains("cannot use trigger 'passive'"));
+		assert!(one(&format!(r#"{{"trigger": "primary", {summon}, "character": "pet", "radius": 2}}"#)).contains("does not take 'radius'"));
+		assert!(one(r#"{"trigger": "primary", "kind": "summon", "character": "pet", "duration": 0, "range": 1}"#).contains("'duration' must be positive"));
+		assert!(one(r#"{"trigger": "primary", "kind": "summon", "character": "pet", "duration": 3}"#).contains("missing 'range'"));
+		let obstacle = r#""kind": "obstacle", "duration": 5, "range": 1"#;
+		assert!(one(&format!(r#"{{"trigger": "primary", {obstacle}}}"#)).contains("missing 'size'"));
+		assert!(one(&format!(r#"{{"trigger": "primary", {obstacle}, "size": [1, 0, 1]}}"#)).contains("'size' must be three positive numbers"));
+		assert!(one(&format!(r#"{{"trigger": "primary", {obstacle}, "size": [1, 1]}}"#)).starts_with("accessories:"));
+		assert!(one(&format!(r#"{{"trigger": "primary", {obstacle}, "size": [1, 1, 1], "character": "pet"}}"#)).contains("does not take 'character'"));
 	}
 
 	#[test]

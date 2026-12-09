@@ -171,6 +171,8 @@ pub struct Observer {
 	pub position: Vector3,
 	pub faction: Option<FactionId>,
 	pub profile: AiProfile,
+	/// Where its master stands (a summon's, alive and embodied): it roams near there.
+	pub master: Option<Vector3>,
 }
 
 /// Another embodied character this step.
@@ -240,6 +242,7 @@ pub(crate) mod test_support {
 			position: Vector3::ZERO,
 			faction: MONSTERS,
 			profile,
+			master: None,
 		}
 	}
 

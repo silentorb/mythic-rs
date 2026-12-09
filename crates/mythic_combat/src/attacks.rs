@@ -149,14 +149,16 @@ fn struck(world: &World, body: BodyId) -> Option<CharacterId> {
 	world.body(body).filter(|b| !b.is_corpse()).map(|b| b.character)
 }
 
-/// Apply last step's query results. Returns how many results named no pending query
-/// (a host desync; skipped) and any damage failures (bugs).
+/// Apply last step's query results; summon and obstacle placements go to `placements` for
+/// the caller to ground and place. Returns how many results named no pending query (a host
+/// desync; skipped) and any damage failures (bugs).
 pub fn resolve(
 	world: &mut World,
 	definitions: &Definitions,
 	pending: &[(u32, Purpose)],
 	results: &[PhysicsResult],
 	events: &mut Vec<SimEvent>,
+	placements: &mut Vec<crate::summons::Placement>,
 ) -> (u32, Vec<(CharacterId, SimError)>) {
 	let mut errors = Vec::new();
 	// Recipient-effect and blast failures (kept apart: `hurt` borrows `errors`).
@@ -217,6 +219,8 @@ pub fn resolve(
 					effect_errors.push((order.owner, e));
 				}
 			}
+			// Summons and obstacles need the ground (the sim's navmesh): handed back to place.
+			Purpose::Place(ray) => placements.push(crate::summons::resolve(&ray, hits.next().map(|hit| hit.point))),
 			Purpose::Raycast(used) => {
 				let Some(hit) = hits.next() else { continue };
 				let Hit::Body(body) = hit.hit else { continue };

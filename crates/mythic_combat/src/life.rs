@@ -9,7 +9,7 @@ use mythic_definitions::Definitions;
 use mythic_world::error::SimError;
 use mythic_world::events::SimEvent;
 use mythic_ids::CharacterId;
-use mythic_characters::lifecycle::{despawn_body, spawn_body};
+use mythic_characters::lifecycle::{despawn_body, remove_character, spawn_body};
 use mythic_characters::possession::possess;
 use mythic_world::{Life, World};
 use mythic_resourceful::{resource_max, set_resource, StatId, StatKind};
@@ -38,7 +38,8 @@ pub fn kill(world: &mut World, character: CharacterId, killer: Option<CharacterI
 }
 
 /// Count down corpse and respawn timers: remove expired corpses (`BodyRemoved`) and
-/// respawn due players' characters (`BodySpawned`).
+/// respawn due players' characters (`BodySpawned`). A summon's corpse takes its character
+/// and controller with it (docs/features/summons.md).
 pub fn update(
 	world: &mut World,
 	definitions: &Definitions,
@@ -75,8 +76,22 @@ pub fn update(
 		}
 	}
 	for body in expired {
-		if despawn_body(world, body).is_ok() {
-			events.push(SimEvent::BodyRemoved { body });
+		let summon = world
+			.body(body)
+			.and_then(|b| world.character(b.character))
+			.filter(|c| c.master.is_some())
+			.map(|c| c.id);
+		match summon {
+			Some(character) => {
+				if let Ok(bodies) = remove_character(world, character) {
+					events.extend(bodies.into_iter().map(|body| SimEvent::BodyRemoved { body }));
+				}
+			}
+			None => {
+				if despawn_body(world, body).is_ok() {
+					events.push(SimEvent::BodyRemoved { body });
+				}
+			}
 		}
 	}
 	errors

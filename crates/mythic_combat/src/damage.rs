@@ -7,7 +7,7 @@ use mythic_definitions::damage_types::{DamagePart, DamageParts};
 use mythic_definitions::Definitions;
 use mythic_world::error::SimError;
 use mythic_world::events::SimEvent;
-use mythic_factions::{relationship, Relationship};
+use mythic_definitions::accessories::Relation;
 use mythic_ids::CharacterId;
 use mythic_world::World;
 use mythic_resourceful::{attribute_value, StatBlock};
@@ -20,8 +20,9 @@ pub enum DamageOutcome {
 	Ignored,
 }
 
-/// Can `source` hurt `target`? Not itself and not an ally (same faction); enemies and
-/// neutrals can. No source (environment) hurts anyone.
+/// Can `source` hurt `target`? Not itself and not an ally (same or allied faction, or
+/// master-linked: `mythic_accessories::relation`); enemies and neutrals can. No source
+/// (environment) hurts anyone.
 pub fn can_harm(world: &World, definitions: &Definitions, source: Option<CharacterId>, target: CharacterId) -> bool {
 	let Some(source) = source else { return true };
 	if source == target {
@@ -30,7 +31,7 @@ pub fn can_harm(world: &World, definitions: &Definitions, source: Option<Charact
 	let (Some(a), Some(b)) = (world.character(source), world.character(target)) else {
 		return true;
 	};
-	relationship(&definitions.factions, a.faction, b.faction) != Relationship::Ally
+	mythic_accessories::relation(a, b, definitions) != Relation::Ally
 }
 
 /// Deal periodic damage that came due (`mythic_accessories::update_all_due`), each through
