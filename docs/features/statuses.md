@@ -7,7 +7,7 @@
 Related:
 - [accessories](accessories.md): effects, conditions, recipients
 - [damage types](damage-types.md): `amplified_by`
-- [AI](ai.md): perception skips hidden enemies
+- [AI](ai.md): perception skips hidden enemies; minds holding an accessory that adds a `hidden` status use it first in combat ([abilities](ai.md#abilities))
 
 Code:
 - `mythic_definitions::tags`: `TagId`, `TagCounts`, `TagList`

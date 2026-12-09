@@ -4,9 +4,9 @@
 //! queries and events out.
 
 use mythic_accessories::{self as accessories, Action, UseOutcome};
-use mythic_definitions::accessories::{EffectKind, Recipient, ZonePlace};
+use mythic_definitions::accessories::{EffectCondition, EffectDefinition, EffectKind, Recipient, Relation, Trigger, ZonePlace};
 use mythic_definitions::damage_types::DamageParts;
-use mythic_ai::{ActionRequest, AttackOption};
+use mythic_ai::{Ability, AbilityOption, ActionRequest, AttackOption, HealReach, ZoneReach};
 use mythic_combat::{self as combat, attacks, life};
 use mythic_world::events::{ActivationKind, SimEvent};
 use mythic_ids::AccessoryId;
@@ -484,6 +484,7 @@ impl Sim {
 		for id in due_thinkers(*tick, &scheduled, MAX_THINKS_PER_STEP) {
 			let Some((body, me)) = observer_for(world, defs, id) else { continue };
 			let weapons = attack_options(world, defs, me.character);
+			let abilities = ability_options(world, defs, me.character);
 			let movement = navigation::movement(nav, body);
 			let Some(controller) = world.controllers.iter_mut().find(|c| c.id == id) else { continue };
 			let ControllerKind::Ai(intellect) = &mut controller.kind else { continue };
@@ -493,6 +494,7 @@ impl Sim {
 				others: &others,
 				factions: &defs.factions,
 				attacks: &weapons,
+				abilities: &abilities,
 				nav: Some(&nav.mesh),
 				movement,
 				now: *time,
@@ -761,26 +763,93 @@ fn activate(
 	}
 }
 
-/// The weapons (activatable accessories whose primary effect attacks) `character` holds.
-fn attack_options(world: &World, definitions: &Definitions, character: CharacterId) -> Vec<AttackOption> {
+/// `describe` applied to the primary effect (the one a use triggers) of each accessory
+/// `character` holds, with whether it is ready (off cooldown and affordable).
+fn primary_options<T>(
+	world: &World,
+	definitions: &Definitions,
+	character: CharacterId,
+	describe: impl Fn(&EffectDefinition) -> Option<T>,
+) -> Vec<(AccessoryId, bool, T)> {
 	let Some(record) = world.character(character) else { return Vec::new() };
 	record
 		.accessories
 		.iter()
 		.filter_map(|held| {
 			let effects = &definitions.accessories[held.definition].effects;
-			let index = effects.iter().position(|e| e.trigger == mythic_definitions::accessories::Trigger::Primary)?;
+			let index = effects.iter().position(|e| e.trigger == Trigger::Primary)?;
 			let effect = &effects[index];
-			let range = effect.kind.attack_range()?;
+			let described = describe(effect)?;
 			let ready = held.cooldowns[index] <= 0.0
 				&& can_pay(&record.stats, &definitions.stats, &effect.cost).unwrap_or(false);
-			Some(AttackOption {
-				accessory: held.id,
-				range,
-				ready,
-			})
+			Some((held.id, ready, described))
 		})
 		.collect()
+}
+
+/// The weapons (activatable accessories whose primary effect attacks) `character` holds.
+fn attack_options(world: &World, definitions: &Definitions, character: CharacterId) -> Vec<AttackOption> {
+	primary_options(world, definitions, character, |e| e.kind.attack_range())
+		.into_iter()
+		.map(|(accessory, ready, range)| AttackOption { accessory, range, ready })
+		.collect()
+}
+
+/// The non-attack accessories `character` holds that the AI knows how to use, by what
+/// their primary effect does. See docs/features/ai.md (Abilities).
+fn ability_options(world: &World, definitions: &Definitions, character: CharacterId) -> Vec<AbilityOption> {
+	primary_options(world, definitions, character, |e| ability_of(e, definitions))
+		.into_iter()
+		.map(|(accessory, ready, ability)| AbilityOption { accessory, ready, ability })
+		.collect()
+}
+
+/// What an effect does, as far as the AI is concerned:
+/// - a heal: `modify_resource` raising health; its recipient gives its reach, and its
+///   `relationship` conditions whether it reaches the user and its allies;
+/// - conceal: `add_accessory` to the holder of a status with a passive `hidden` effect;
+/// - a summon; a zone, with where it lands.
+fn ability_of(effect: &EffectDefinition, definitions: &Definitions) -> Option<Ability> {
+	match effect.kind {
+		EffectKind::ModifyResource { resource, amount } if resource == definitions.core.health && amount > 0.0 => {
+			let allows = |relation| {
+				effect.conditions.iter().all(|c| match c {
+					EffectCondition::Relationship { is } => is.contains(relation),
+					EffectCondition::Tags { .. } => true,
+				})
+			};
+			let (reach, own, allies) = match effect.recipient {
+				Recipient::Holder => (HealReach::Holder, true, false),
+				Recipient::Raycast { range } => (HealReach::Target { range }, allows(Relation::Itself), allows(Relation::Ally)),
+				Recipient::Area { range } => (HealReach::Area { range }, allows(Relation::Itself), allows(Relation::Ally)),
+			};
+			(own || allies).then_some(Ability::Heal { reach, own, allies })
+		}
+		EffectKind::AddAccessory { accessory, .. } if effect.recipient == Recipient::Holder => {
+			let hides = definitions.accessories[accessory]
+				.effects
+				.iter()
+				.any(|e| e.trigger == Trigger::Passive && e.kind == EffectKind::Hidden);
+			hides.then_some(Ability::Conceal)
+		}
+		EffectKind::Summon { .. } => Some(Ability::Summon),
+		EffectKind::Zone { place, radius, .. } => Some(Ability::Zone(match place {
+			ZonePlace::Target => ZoneReach::AtTarget,
+			ZonePlace::Holder => ZoneReach::AtSelf { radius },
+			ZonePlace::Aim { range } => ZoneReach::Aimed { range },
+		})),
+		_ => None,
+	}
+}
+
+/// `character`'s health as a fraction of its maximum (1 without a maximum).
+fn health_fraction(character: &mythic_world::Character, definitions: &Definitions) -> f32 {
+	let health = definitions.core.health;
+	let value = resource_value(&character.stats, &definitions.stats, health).unwrap_or(0.0);
+	match resource_max(&character.stats, &definitions.stats, health) {
+		Ok(Some(max)) if max > 0.0 => (value / max).clamp(0.0, 1.0) as f32,
+		_ => 1.0,
+	}
 }
 
 /// Every embodied living character, for perception (corpses are not seen).
@@ -796,6 +865,8 @@ fn observed_bodies(world: &World, definitions: &Definitions) -> Vec<Observed> {
 				position: Vector3::new(body.pose.x, body.pose.y, body.pose.z),
 				faction: character.faction,
 				hidden: accessories::is_hidden(character, definitions),
+				health: health_fraction(character, definitions),
+				master: character.master,
 			})
 		})
 		.collect()
@@ -840,6 +911,9 @@ fn observer_for(world: &World, defs: &Definitions, id: ControllerId) -> Option<(
 			faction: character.faction,
 			profile: profile_of(world, defs, character.id),
 			master: master_position(world, character),
+			master_character: character.master,
+			health: health_fraction(character, defs),
+			hidden: accessories::is_hidden(character, defs),
 		},
 	))
 }
@@ -919,6 +993,71 @@ mod tests {
 		ai: mythic_ids::ControllerId,
 		player_body: BodyId,
 		ai_body: BodyId,
+	}
+
+	#[test]
+	fn held_accessories_classify_into_ability_options() {
+		let accessories = r#""accessories": [
+			{ "id": "salve", "effects": [ { "trigger": "primary", "kind": "modify_resource", "resource": "health", "amount": 5 } ] },
+			{ "id": "mend", "effects": [ { "trigger": "primary", "kind": "modify_resource", "resource": "health", "amount": 5,
+				"recipient": "raycast", "range": 5, "conditions": [ { "kind": "relationship", "is": ["ally"] } ] } ] },
+			{ "id": "aura", "effects": [ { "trigger": "primary", "kind": "modify_resource", "resource": "health", "amount": 5,
+				"recipient": "area", "range": 3 } ] },
+			{ "id": "drain", "effects": [ { "trigger": "primary", "kind": "modify_resource", "resource": "health", "amount": -5,
+				"recipient": "raycast", "range": 5 } ] },
+			{ "id": "invisible", "effects": [ { "trigger": "passive", "kind": "hidden" } ] },
+			{ "id": "vanish", "effects": [ { "trigger": "primary", "kind": "add_accessory", "accessory": "invisible", "duration": 5 } ] },
+			{ "id": "hasten", "effects": [ { "trigger": "primary", "kind": "add_accessory", "accessory": "haste", "duration": 5 } ] },
+			{ "id": "call", "effects": [ { "trigger": "primary", "kind": "summon", "character": "wanderer", "duration": 5,
+				"range": 2, "cooldown": 3 } ] },
+			{ "id": "ring", "effects": [ { "trigger": "primary", "kind": "zone", "radius": 3, "duration": 1,
+				"status": "haste", "refresh": 1 } ] },
+			{ "id": "lob", "effects": [ { "trigger": "primary", "kind": "zone", "radius": 1, "duration": 1,
+				"status": "haste", "refresh": 1, "place": "aim", "range": 8 } ] },
+			{ "id": "fire_ring", "effects": [ { "trigger": "primary", "kind": "zone", "radius": 2, "duration": 1,
+				"status": "haste", "refresh": 1, "place": "target" } ] },"#;
+		let held = r#""salve", "mend", "aura", "drain", "vanish", "hasten", "call", "ring", "lob", "fire_ring", "claws""#;
+		let fixture = shipped_documents();
+		let owned: Vec<(&str, String)> = fixture
+			.iter()
+			.map(|d| {
+				let text = std::str::from_utf8(d.bytes).unwrap();
+				let text = match d.name {
+					"accessories" => text.replacen(r#""accessories": ["#, accessories, 1),
+					"characters" => text.replacen(
+						r#""characters": ["#,
+						&format!(r#""characters": [ {{ "id": "mage", "accessories": [{held}] }},"#),
+						1,
+					),
+					_ => text.to_string(),
+				};
+				(d.name, text)
+			})
+			.collect();
+		let documents: Vec<DataDocument> = owned.iter().map(|(name, text)| DataDocument { name, bytes: text.as_bytes() }).collect();
+		let mut sim = Sim::new();
+		sim.load_definitions(&documents).unwrap();
+		let defs = sim.definitions.clone().unwrap();
+		let mage = create_character(&mut sim.world, &defs, "mage").unwrap();
+		let call_index = 6;
+		sim.world.character_mut(mage).unwrap().accessories[call_index].cooldowns[0] = 1.0;
+		let abilities: Vec<(bool, Ability)> =
+			ability_options(&sim.world, &defs, mage).into_iter().map(|o| (o.ready, o.ability)).collect();
+		assert_eq!(
+			abilities,
+			vec![
+				(true, Ability::Heal { reach: HealReach::Holder, own: true, allies: false }),
+				(true, Ability::Heal { reach: HealReach::Target { range: 5.0 }, own: false, allies: true }),
+				(true, Ability::Heal { reach: HealReach::Area { range: 3.0 }, own: true, allies: true }),
+				(true, Ability::Conceal),
+				(false, Ability::Summon),
+				(true, Ability::Zone(ZoneReach::AtSelf { radius: 3.0 })),
+				(true, Ability::Zone(ZoneReach::Aimed { range: 8.0 })),
+				(true, Ability::Zone(ZoneReach::AtTarget)),
+			],
+			"drain (harm) and hasten (a buff) are not abilities the AI knows"
+		);
+		assert_eq!(attack_options(&sim.world, &defs, mage).len(), 1, "claws stay a weapon");
 	}
 
 	fn loaded_sim() -> Sim {

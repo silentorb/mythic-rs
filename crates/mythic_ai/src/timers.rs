@@ -16,6 +16,8 @@ pub enum TimerId {
 	Flee,
 	/// Actuation: give up on a roam destination (Unreal `roamTimeout`).
 	RoamTimeout,
+	/// Actuation: re-request movement toward an ally to heal.
+	Heal,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

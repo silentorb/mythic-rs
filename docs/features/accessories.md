@@ -190,7 +190,7 @@ Who an effect reaches, and who it may reach. This is a "best of" Marloth Unreal'
 
 - Homing missiles, bouncing missiles.
 - Condition kinds beyond `relationship` and `tags` (e.g. Unreal's `UIsMovingCondition`).
-- `population` triggers, montages/animation-timed hits, third-person attachment visuals, and AI using non-attack abilities (such as dash).
+- `population` triggers, montages/animation-timed hits, third-person attachment visuals, and AI using buffs and mobility (such as dash). The AI uses heals, concealment, summons and zones ([ai](ai.md#abilities)).
 
 ## Testing
 

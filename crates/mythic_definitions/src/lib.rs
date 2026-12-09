@@ -18,7 +18,7 @@ pub mod damage_types;
 pub mod skills;
 pub mod tags;
 
-use mythic_ai::AiProfile;
+use mythic_ai::{AiProfile, Roaming};
 use mythic_data::{definition_error, find_document, DataDocument, DefinitionError};
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -124,6 +124,7 @@ struct RawAiProfile {
 	fearless: Option<bool>,
 	sight_range: Option<f32>,
 	turn_rate: Option<f32>,
+	roaming: Option<String>,
 }
 
 fn ai_profile(character: &str, raw: Option<RawAiProfile>) -> Result<AiProfile, DefinitionError> {
@@ -134,7 +135,20 @@ fn ai_profile(character: &str, raw: Option<RawAiProfile>) -> Result<AiProfile, D
 		Some(v) if v.is_finite() && v > 0.0 => Ok(v),
 		Some(_) => Err(error(CHARACTERS_DOCUMENT, format!("character '{character}' ai.{name} must be positive"))),
 	};
+	let roaming = match raw.roaming.as_deref() {
+		None => defaults.roaming,
+		Some("always") => Roaming::Always,
+		Some("when_alerted") => Roaming::WhenAlerted,
+		Some("never") => Roaming::Never,
+		Some(other) => {
+			return Err(error(
+				CHARACTERS_DOCUMENT,
+				format!("character '{character}' ai.roaming '{other}' is not always, when_alerted or never"),
+			))
+		}
+	};
 	Ok(AiProfile {
+		roaming,
 		combatant: raw.combatant.unwrap_or(defaults.combatant),
 		fearless: raw.fearless.unwrap_or(defaults.fearless),
 		sight_range: positive("sight_range", raw.sight_range, defaults.sight_range)?,
@@ -970,7 +984,7 @@ mod tests {
 		let defs = load(
 			MIN_STATS,
 			r#"{"characters": [
-				{"id": "a", "faction": "f", "ai": {"combatant": true, "sight_range": 10}},
+				{"id": "a", "faction": "f", "ai": {"combatant": true, "sight_range": 10, "roaming": "when_alerted"}},
 				{"id": "b"}
 			]}"#,
 		)
@@ -980,6 +994,7 @@ mod tests {
 		assert!(a.ai.combatant && !a.ai.fearless);
 		assert_eq!(a.ai.sight_range, 10.0);
 		assert_eq!(a.ai.turn_rate, AiProfile::default().turn_rate);
+		assert_eq!(a.ai.roaming, Roaming::WhenAlerted);
 		let b = character_definition(&defs, "b").unwrap();
 		assert_eq!(b.faction, None);
 		assert_eq!(b.ai, AiProfile::default());
@@ -987,6 +1002,8 @@ mod tests {
 			.contains("unknown faction 'nope'"));
 		assert!(err_message(load(MIN_STATS, r#"{"characters": [{"id": "a", "ai": {"sight_range": 0}}]}"#))
 			.contains("ai.sight_range must be positive"));
+		assert!(err_message(load(MIN_STATS, r#"{"characters": [{"id": "a", "ai": {"roaming": "wander"}}]}"#))
+			.contains("ai.roaming 'wander'"));
 		assert!(err_message(load(MIN_STATS, r#"{"characters": [{"id": "a", "ai": {"brave": true}}]}"#))
 			.starts_with("characters:"));
 	}

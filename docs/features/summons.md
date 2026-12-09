@@ -65,7 +65,7 @@ A summon is an ordinary AI character of its definition: its profile, combat and 
 
 There is no cap on summons, and nothing happens to them when their master dies, as in both predecessors: recasts stack, limited by the cooldown.
 
-**Roaming near the master** (Kotlin `getAnchoredRoaming`): a character whose master is alive and embodied picks each roam destination 2–10 m from the master in a random direction, snapped to the navmesh, instead of anywhere within 70 m (`Observer.master`; see [ai](ai.md)). It fights what it sees as any combatant does. AI *casting* summons is not ported yet.
+**Roaming near the master** (Kotlin `getAnchoredRoaming`): a character whose master is alive and embodied picks each roam destination 2–10 m from the master in a random direction, snapped to the navmesh, instead of anywhere within 70 m (`Observer.master`; see [ai](ai.md)). It fights what it sees as any combatant does. AI minds cast summons in combat when no weapon is ready in reach ([ai](ai.md#abilities)); the summon appears in front of the caster along its yaw.
 
 ## Obstacles
 
@@ -106,7 +106,7 @@ Kotlin's proficiencies on these did nothing to their lifetimes, so they leave `s
 ## Not yet
 
 - Obstacles carving the navmesh (porting gap C12).
-- AI casting summons (porting gap C10).
+- AI placing obstacles (Kotlin's AI never cast the ice wall).
 - A cap on summons, or dismissing them when their master dies.
 - Kill credit to the master.
 - Presentation per definition (summons share the host's body scene) and summon or dismissal effects.

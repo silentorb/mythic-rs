@@ -1346,3 +1346,170 @@ fn an_obstacle_stops_short_of_a_wall_by_half_its_depth() {
 	let y = a.sim.obstacles()[0].position.y;
 	assert!((y - 1.4).abs() < 0.03, "{y}");
 }
+
+// ---- AI using abilities (docs/features/ai.md, "Abilities") ----
+
+/// The fixture plus abilities the AI uses (none in a player category) and monsters holding
+/// them, all of the `monsters` faction:
+/// - `salve`: heal +30 to the user, 5 s cooldown; `medic` (salve, claws, combatant)
+/// - `mend`: raycast heal +20, range 5, self and allies, 1 s cooldown; `healer` (mend,
+///   never roams) and `patient` (nothing)
+/// - `vanish`: `invisible` (hidden, ends on use) for 5 s; `assassin` (claws, vanish)
+/// - `call_pet`: a `pet` (claws) 1.6 m ahead for 10 s, 3 s cooldown; `sage` (call_pet,
+///   never roams)
+/// - `flame_ring`: a zone of radius 2 at the target for 2 s applying `burning` to enemies,
+///   5 s cooldown; `pyro` (flame_ring)
+/// - `sentry`: fearless, roams once alerted
+fn ability_arena() -> Arena {
+	patched_arena(|name, text| match name {
+		"accessories" => text.replacen(
+			r#""accessories": ["#,
+			r#""accessories": [
+				{ "id": "salve", "effects": [ { "trigger": "primary", "kind": "modify_resource",
+					"resource": "health", "amount": 30, "cooldown": 5 } ] },
+				{ "id": "mend", "effects": [ { "trigger": "primary", "kind": "modify_resource",
+					"resource": "health", "amount": 20, "recipient": "raycast", "range": 5, "cooldown": 1,
+					"conditions": [ { "kind": "relationship", "is": ["self", "ally"] } ] } ] },
+				{ "id": "invisible", "tags": ["invisible"], "expires_on_use": true,
+				  "effects": [ { "trigger": "passive", "kind": "hidden" } ] },
+				{ "id": "vanish", "effects": [ { "trigger": "primary", "kind": "add_accessory",
+					"accessory": "invisible", "duration": 5, "cooldown": 4, "cooldown_paused_by": ["invisible"] } ] },
+				{ "id": "call_pet", "effects": [ { "trigger": "primary", "kind": "summon",
+					"character": "pet", "duration": 10, "range": 1.6, "cooldown": 3 } ] },
+				{ "id": "burning", "tags": ["burning"], "effects": [ { "trigger": "tick", "kind": "damage",
+					"damages": [ { "type": "physical", "amount": 4 } ], "interval": 1 } ] },
+				{ "id": "flame_ring", "effects": [ { "trigger": "primary", "kind": "zone", "radius": 2,
+					"duration": 2, "status": "burning", "refresh": 0.5, "place": "target", "cooldown": 5,
+					"conditions": [ { "kind": "relationship", "is": ["enemy"] } ] } ] },"#,
+			1,
+		),
+		"characters" => text.replacen(
+			r#""characters": ["#,
+			r#""characters": [
+				{ "id": "medic", "faction": "monsters", "accessories": ["salve", "claws"], "ai": { "combatant": true } },
+				{ "id": "healer", "faction": "monsters", "accessories": ["mend"], "ai": { "roaming": "never" } },
+				{ "id": "patient", "faction": "monsters" },
+				{ "id": "assassin", "faction": "monsters", "accessories": ["claws", "vanish"], "ai": { "combatant": true } },
+				{ "id": "pet", "accessories": ["claws"], "ai": { "combatant": true } },
+				{ "id": "sage", "faction": "monsters", "accessories": ["call_pet"],
+				  "ai": { "combatant": true, "roaming": "never" } },
+				{ "id": "pyro", "faction": "monsters", "accessories": ["flame_ring"], "ai": { "combatant": true } },
+				{ "id": "sentry", "faction": "monsters", "accessories": ["plodding"],
+				  "ai": { "fearless": true, "roaming": "when_alerted" } },"#,
+			1,
+		),
+		_ => text,
+	})
+}
+
+/// The goal of the AI mind possessing `character`'s body.
+fn goal_of(a: &Arena, character: CharacterId) -> Goal {
+	a.sim
+		.world
+		.controllers
+		.iter()
+		.find(|c| c.body.and_then(|b| a.sim.world.body(b)).is_some_and(|b| b.character == character))
+		.and_then(|c| match &c.kind {
+			ControllerKind::Ai(i) => Some(i.decision.goal),
+			ControllerKind::Player(_) => None,
+		})
+		.expect("an AI mind")
+}
+
+#[test]
+fn a_wounded_ai_heals_itself_below_two_thirds() {
+	let mut a = ability_arena();
+	floor(&mut a.sim);
+	let (medic, _) = a.spawn("medic", 0.0, 20.0, true);
+	a.wound(medic, 30.0);
+	a.run(1.0, false);
+	assert_eq!(a.health(medic), 70.0, "above two thirds: no heal");
+	a.wound(medic, 20.0);
+	a.run(1.0, false);
+	assert_eq!(a.health(medic), 80.0, "salve +30");
+}
+
+#[test]
+fn a_healer_walks_to_a_wounded_ally_and_mends_it() {
+	let mut a = ability_arena();
+	floor(&mut a.sim);
+	// Out of the hero's sight (25 m).
+	let (healer, _) = a.spawn("healer", -5.0, -27.0, true);
+	let (patient, _) = a.spawn("patient", 5.0, -27.0, false);
+	a.run(1.0, true);
+	assert_eq!(goal_of(&a, healer), Goal::Idle, "a whole ally needs nothing");
+	a.wound(patient, 60.0);
+	a.run(1.0, false);
+	assert_eq!(goal_of(&a, healer), Goal::Heal { target: patient });
+	assert_eq!(a.health(patient), 40.0, "10 m away: out of reach");
+	a.run(4.0, true);
+	assert!(a.health(patient) >= 60.0, "mended: {}", a.health(patient));
+}
+
+#[test]
+fn an_assassin_vanishes_then_its_attack_ends_the_status() {
+	let mut a = ability_arena();
+	floor(&mut a.sim);
+	let (assassin, _) = a.spawn("assassin", 0.0, 1.5, true);
+	let mut steps = 0;
+	while !a.sim.is_hidden(assassin) {
+		a.step(None, false);
+		steps += 1;
+		assert!(steps < 60, "never vanished");
+	}
+	assert_eq!(a.health(a.hero), 100.0, "concealing comes before attacking");
+	while a.health(a.hero) == 100.0 {
+		a.step(None, false);
+		steps += 1;
+		assert!(steps < 120, "never attacked");
+	}
+	assert!(!a.sim.is_hidden(assassin), "the attack ends invisibility (well before its 5 s)");
+}
+
+#[test]
+fn a_sage_summons_a_pet_on_seeing_an_enemy() {
+	let mut a = ability_arena();
+	floor(&mut a.sim);
+	let (sage, _) = a.spawn("sage", 0.0, 10.0, true);
+	let events = a.run(1.0, false);
+	let pet = events
+		.iter()
+		.find_map(|e| match e {
+			SimEvent::BodySpawned { character, .. } if *character != sage => Some(*character),
+			_ => None,
+		})
+		.expect("a pet appears");
+	assert_eq!(a.sim.world.character(pet).unwrap().master, Some(sage));
+	// One pet per cooldown (3 s).
+	let spawned = |events: &[SimEvent]| events.iter().filter(|e| matches!(e, SimEvent::BodySpawned { .. })).count();
+	assert_eq!(spawned(&events), 1);
+}
+
+#[test]
+fn a_pyro_rings_its_target_with_fire() {
+	let mut a = ability_arena();
+	floor(&mut a.sim);
+	let (pyro, _) = a.spawn("pyro", 0.0, 12.0, true);
+	a.run(0.5, false);
+	let zone = a.sim.zones().first().expect("a ring");
+	assert_eq!(zone.owner, pyro);
+	assert!(zone.position.horizontal_distance(Vector3::ZERO) < 0.01, "{:?}", zone.position);
+	a.step(None, false);
+	assert!(holds_burning(&a, a.hero));
+}
+
+#[test]
+fn a_sentry_stands_until_alerted_then_roams() {
+	let mut a = ability_arena();
+	floor(&mut a.sim);
+	let (sentry, body) = a.spawn("sentry", 0.0, 28.0, true);
+	a.run(2.0, false);
+	assert_eq!(goal_of(&a, sentry), Goal::Idle);
+	// Seen the hero once (it is fearless, so it neither flees nor fights)…
+	a.sim.world.body_mut(body).unwrap().pose.y = 10.0;
+	a.run(0.5, false);
+	// …and roams from then on, even out of sight.
+	a.sim.world.body_mut(body).unwrap().pose.y = 28.0;
+	a.run(1.0, false);
+	assert!(matches!(goal_of(&a, sentry), Goal::Roam { .. }), "{:?}", goal_of(&a, sentry));
+}

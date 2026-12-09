@@ -1,9 +1,10 @@
 //! Strategic layer: pick the goal. Port of Unreal `Decision.cpp` (`routeDeciding`),
-//! `CombatDecision.cpp` and `RoamingDecision.cpp`. Unreal centimeters are meters here.
+//! `CombatDecision.cpp` and `RoamingDecision.cpp`, with Kotlin's healing goals
+//! (`Healing.kt`) and roaming personality (`Movement.kt`). Unreal centimeters are meters here.
 
 use super::knowledge::known_location;
 use super::timers::{with_timer, TimerId};
-use super::{same_kind, Goal, GoalStatus, Intellect, ThinkContext};
+use super::{same_kind, Ability, AbilityOption, Goal, GoalStatus, Intellect, Roaming, ThinkContext};
 use mythic_factions::is_enemy;
 use mythic_ids::CharacterId;
 
@@ -24,6 +25,9 @@ pub const ANCHOR_MIN_DISTANCE: f32 = 2.0;
 pub const ANCHOR_MAX_DISTANCE: f32 = 10.0;
 /// Pause after choosing a roam destination, s.
 pub const NEW_DESTINATION_PAUSE: f32 = 0.5;
+/// A character at or below this fraction of its health is healed (Kotlin's self-heal
+/// threshold, applied to allies too).
+pub const HEAL_BELOW: f32 = 2.0 / 3.0;
 
 /// Unreal `updateDecision`.
 pub fn update_decision(intellect: &mut Intellect, ctx: &ThinkContext, rng: &mut u64) {
@@ -39,8 +43,12 @@ pub fn update_decision(intellect: &mut Intellect, ctx: &ThinkContext, rng: &mut 
 	}
 }
 
-/// Fixed priority: fight a known enemy, else flee one, else roam.
+/// Fixed priority (Kotlin `updateGoals`): heal itself, else heal a wounded ally, else
+/// fight a known enemy, else flee one, else roam.
 fn route_deciding(intellect: &mut Intellect, ctx: &ThinkContext, rng: &mut u64) {
+	if update_self_healing(intellect, ctx) || update_ally_healing(intellect, ctx) {
+		return;
+	}
 	// A character that cannot fight or cannot move (stuns, roots) is not modelled yet.
 	if intellect.decision.nearest_known_enemy.is_some() && ctx.me.profile.combatant && update_offense(intellect, ctx)
 	{
@@ -61,6 +69,61 @@ fn update_nearest_known_enemy(intellect: &mut Intellect, ctx: &ThinkContext) {
 		|| with_timer(&mut decision.timers, TimerId::EnemyAwareness, ENEMY_AWARENESS_INTERVAL);
 	if refresh {
 		intellect.decision.nearest_known_enemy = nearest_known_enemy(intellect, ctx);
+		if intellect.decision.nearest_known_enemy.is_some() {
+			intellect.decision.alerted = true;
+		}
+	}
+}
+
+/// A ready heal that `fits` (by its own / allies reach), the one reaching farthest.
+pub fn ready_heal(abilities: &[AbilityOption], fits: impl Fn(bool, bool) -> bool) -> Option<&AbilityOption> {
+	abilities
+		.iter()
+		.filter(|a| a.ready && matches!(a.ability, Ability::Heal { own, allies, .. } if fits(own, allies)))
+		.max_by(|a, b| heal_reach(a).total_cmp(&heal_reach(b)))
+}
+
+/// How far from its user a heal reaches someone else, m (0 for self-only heals).
+pub fn heal_reach(option: &AbilityOption) -> f32 {
+	match option.ability {
+		Ability::Heal {
+			reach: super::HealReach::Target { range } | super::HealReach::Area { range },
+			..
+		} => range,
+		_ => 0.0,
+	}
+}
+
+/// Kotlin `checkSelfHealing`: at or below `HEAL_BELOW` health with a ready heal that
+/// reaches itself.
+fn update_self_healing(intellect: &mut Intellect, ctx: &ThinkContext) -> bool {
+	if ctx.me.health > HEAL_BELOW || ready_heal(ctx.abilities, |own, _| own).is_none() {
+		return false;
+	}
+	intellect.decision.goal = Goal::Heal { target: ctx.me.character };
+	true
+}
+
+/// Kotlin `checkHealing`: the ally seen lately with the lowest health fraction, if it is
+/// at or below `HEAL_BELOW`, with a ready heal that reaches allies.
+fn update_ally_healing(intellect: &mut Intellect, ctx: &ThinkContext) -> bool {
+	if ready_heal(ctx.abilities, |_, allies| allies).is_none() {
+		return false;
+	}
+	let wounded = intellect
+		.knowledge
+		.known
+		.iter()
+		.filter(|k| ctx.now - k.seen_at <= KNOWN_TARGET_MAX_AGE)
+		.filter_map(|k| ctx.observed(k.character))
+		.filter(|o| ctx.is_ally(o) && o.health <= HEAL_BELOW)
+		.min_by(|a, b| a.health.total_cmp(&b.health));
+	match wounded {
+		Some(ally) => {
+			intellect.decision.goal = Goal::Heal { target: ally.character };
+			true
+		}
+		None => false,
 	}
 }
 
@@ -120,8 +183,18 @@ fn update_fleeing(intellect: &mut Intellect, ctx: &ThinkContext) -> bool {
 }
 
 /// Unreal `updateRoaming`: a new destination when the goal changes to roam or
-/// actuation finished (or gave up on) the current one.
+/// actuation finished (or gave up on) the current one. The profile's `roaming` keeps
+/// some characters standing (Kotlin `checkRoaming`).
 fn update_roaming(intellect: &mut Intellect, ctx: &ThinkContext, rng: &mut u64) {
+	let stays = match ctx.me.profile.roaming {
+		Roaming::Always => false,
+		Roaming::WhenAlerted => !intellect.decision.alerted,
+		Roaming::Never => true,
+	};
+	if stays {
+		intellect.decision.goal = Goal::Idle;
+		return;
+	}
 	let roaming = matches!(intellect.decision.goal, Goal::Roam { .. });
 	if !roaming || intellect.actuation.status != GoalStatus::Pursuing {
 		new_roaming_destination(intellect, ctx, rng);
@@ -316,5 +389,123 @@ mod tests {
 				"{distance} m from the master"
 			);
 		}
+	}
+
+	fn heal_option(id: u32, reach: crate::HealReach, own: bool, allies: bool) -> crate::AbilityOption {
+		crate::AbilityOption {
+			accessory: mythic_ids::AccessoryId(id),
+			ready: true,
+			ability: Ability::Heal { reach, own, allies },
+		}
+	}
+
+	#[test]
+	fn a_wounded_character_heals_itself_with_a_ready_heal() {
+		let factions = factions();
+		let enemy = [observed(2, 5.0, 0.0, PLAYER)];
+		let salve = [heal_option(9, crate::HealReach::Holder, true, false)];
+		let me = Observer {
+			health: 0.6,
+			..observer(combatant())
+		};
+		let mut ctx = context(me, &enemy, &factions, None);
+		ctx.abilities = &salve;
+		let mut i = Intellect::default();
+		decide(&mut i, &ctx);
+		assert_eq!(i.decision.goal, Goal::Heal { target: CharacterId(1) });
+
+		// Above the threshold, or with the heal cooling down, it fights instead.
+		ctx.me.health = 0.7;
+		decide(&mut i, &ctx);
+		assert_eq!(i.decision.goal, Goal::Attack { target: CharacterId(2) });
+		let cooling = [crate::AbilityOption { ready: false, ..salve[0] }];
+		ctx.me.health = 0.2;
+		ctx.abilities = &cooling;
+		decide(&mut i, &ctx);
+		assert_eq!(i.decision.goal, Goal::Attack { target: CharacterId(2) });
+	}
+
+	#[test]
+	fn a_healer_heals_the_most_wounded_ally_and_ignores_others() {
+		let factions = factions();
+		let mut hurt = observed(3, 4.0, 0.0, MONSTERS);
+		hurt.health = 0.5;
+		let mut worst = observed(4, 6.0, 0.0, MONSTERS);
+		worst.health = 0.3;
+		let mut wounded_enemy = observed(5, 3.0, 0.0, CITY);
+		wounded_enemy.health = 0.1;
+		let whole = observed(6, 2.0, 0.0, MONSTERS);
+		let others = [hurt, worst, wounded_enemy, whole];
+		let mend = [heal_option(9, crate::HealReach::Target { range: 5.0 }, true, true)];
+		let mut ctx = context(observer(AiProfile::default()), &others, &factions, None);
+		ctx.abilities = &mend;
+		let mut i = Intellect::default();
+		decide(&mut i, &ctx);
+		assert_eq!(i.decision.goal, Goal::Heal { target: CharacterId(4) });
+
+		// Only allies above the threshold: nothing to heal.
+		let others = [whole, wounded_enemy];
+		let mut ctx = context(observer(AiProfile::default()), &others, &factions, None);
+		ctx.abilities = &mend;
+		let mut i = Intellect::default();
+		decide(&mut i, &ctx);
+		assert_eq!(i.decision.goal, Goal::Idle);
+
+		// A self-only heal does not reach allies.
+		let others = [worst];
+		let salve = [heal_option(9, crate::HealReach::Holder, true, false)];
+		let mut ctx = context(observer(AiProfile::default()), &others, &factions, None);
+		ctx.abilities = &salve;
+		let mut i = Intellect::default();
+		decide(&mut i, &ctx);
+		assert_eq!(i.decision.goal, Goal::Idle);
+	}
+
+	#[test]
+	fn master_linked_characters_are_allies_whatever_their_factions() {
+		let factions = factions();
+		let mut pet = observed(3, 4.0, 0.0, None);
+		pet.health = 0.2;
+		pet.master = Some(CharacterId(1));
+		let others = [pet];
+		let mend = [heal_option(9, crate::HealReach::Area { range: 6.0 }, true, true)];
+		let me = Observer {
+			faction: None,
+			..observer(AiProfile::default())
+		};
+		let mut ctx = context(me, &others, &factions, None);
+		ctx.abilities = &mend;
+		let mut i = Intellect::default();
+		decide(&mut i, &ctx);
+		assert_eq!(i.decision.goal, Goal::Heal { target: CharacterId(3) });
+	}
+
+	#[test]
+	fn roaming_follows_the_profile() {
+		let factions = factions();
+		let nav = flat_nav();
+		let none: [crate::Observed; 0] = [];
+		let profile = |roaming| AiProfile {
+			roaming,
+			fearless: true,
+			..AiProfile::default()
+		};
+		let never = observer(profile(Roaming::Never));
+		let mut i = Intellect::default();
+		decide(&mut i, &context(never, &none, &factions, Some(&nav)));
+		assert_eq!(i.decision.goal, Goal::Idle);
+
+		let sentry = observer(profile(Roaming::WhenAlerted));
+		let mut i = Intellect::default();
+		decide(&mut i, &context(sentry, &none, &factions, Some(&nav)));
+		assert_eq!(i.decision.goal, Goal::Idle, "not alerted yet");
+		let enemy = [observed(2, 20.0, 0.0, PLAYER)];
+		decide(&mut i, &context(sentry, &enemy, &factions, Some(&nav)));
+		assert!(i.decision.alerted);
+		// The enemy is gone; the sentry roams from now on.
+		i.knowledge.known.clear();
+		i.decision.nearest_known_enemy = None;
+		decide(&mut i, &context(sentry, &none, &factions, Some(&nav)));
+		assert!(matches!(i.decision.goal, Goal::Roam { .. }), "{:?}", i.decision.goal);
 	}
 }

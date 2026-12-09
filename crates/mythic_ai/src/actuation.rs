@@ -1,10 +1,14 @@
 //! Tactical layer: carry out the goal. Port of Unreal `Actuation.cpp`, `Roaming.cpp`,
-//! `Fleeing.cpp` and the movement half of `Attacking.cpp`. Movement goes through a
+//! `Fleeing.cpp` and the movement half of `Attacking.cpp`, with Kotlin's healing and
+//! combat ability choice (`Healing.kt`, `Combat.kt`). Movement goes through a
 //! `NavRequest` to the character's DetourCrowd agent instead of `AAIController::MoveTo`.
 
 use super::knowledge::known_location;
 use super::timers::{self, is_expired, set, with_timer, TimerId};
-use super::{ActionRequest, Actuation, AttackOption, Goal, GoalStatus, Intellect, NavRequest, ThinkContext};
+use super::decision::{heal_reach, ready_heal};
+use super::{
+	Ability, ActionRequest, Actuation, AttackOption, Goal, GoalStatus, Intellect, NavRequest, ThinkContext, ZoneReach,
+};
 use mythic_ids::CharacterId;
 use mythic_math::Vector3;
 use mythic_nav::{MoveState, NavMesh};
@@ -34,6 +38,10 @@ pub const INTERACTION_RANGE: f32 = 3.0;
 /// Attack re-request rate bounds, s (Unreal `getUpdateFrequency(…, 0.05, 0.3)`).
 pub const ATTACK_UPDATE_MIN: f32 = 0.05;
 pub const ATTACK_UPDATE_MAX: f32 = 0.3;
+/// Heal from within this fraction of a heal's reach, m.
+pub const HEAL_RANGE_FACTOR: f32 = 0.9;
+/// How often a healer re-requests movement toward the ally it heals, s.
+pub const HEAL_REPLAN_INTERVAL: f32 = 0.3;
 
 /// Unreal `onGoalChanged`: drop timers and any facing, and stop the current move.
 pub fn on_goal_changed(actuation: &mut Actuation) -> NavRequest {
@@ -56,6 +64,7 @@ pub fn actuate(intellect: &mut Intellect, ctx: &ThinkContext, rng: &mut u64) -> 
 		Goal::Roam { destination } => roam(actuation, ctx, destination),
 		Goal::Flee { from } => flee(intellect, ctx, from, rng),
 		Goal::Attack { target } => attack(intellect, ctx, target),
+		Goal::Heal { target } => heal(intellect, ctx, target),
 	}
 }
 
@@ -158,15 +167,12 @@ fn attack(intellect: &mut Intellect, ctx: &ThinkContext, target: CharacterId) ->
 	let in_range = distance <= range;
 	actuation.face_target = (in_range || distance < INTERACTION_RANGE).then_some(target_location);
 
-	// Fire a ready weapon that reaches (Unreal getReadyAttackAccessory → tryUseAbilityEffect).
-	// The target is known, so perception's line of sight stands in for Unreal's
-	// obstruction trace; walls still stop missiles.
+	// Use an ability or fire a ready weapon that reaches (Unreal getReadyAttackAccessory →
+	// tryUseAbilityEffect). The target is known, so perception's line of sight stands in for
+	// Unreal's obstruction trace; walls still stop missiles.
 	if ctx.observed(target).is_some() {
-		if let Some(option) = ready_attack(ctx.attacks, distance) {
-			actuation.action = Some(ActionRequest {
-				accessory: option.accessory,
-				target,
-			});
+		if let Some(action) = combat_action(ctx, target, distance) {
+			actuation.action = Some(action);
 		}
 	}
 
@@ -182,6 +188,66 @@ fn attack(intellect: &mut Intellect, ctx: &ThinkContext, target: CharacterId) ->
 		actuation.move_target = None;
 		Some(NavRequest::Stop)
 	}
+}
+
+/// What to use on `target`, `distance` m away, in Kotlin's order (`processCombatTarget`):
+/// conceal when not hidden, then a zone that lands on the target, then the ready weapon
+/// that reaches, else a summon. Only ready options count.
+pub fn combat_action(ctx: &ThinkContext, target: CharacterId, distance: f32) -> Option<ActionRequest> {
+	let use_on = |accessory, target| Some(ActionRequest { accessory, target });
+	let ready = |test: &dyn Fn(Ability) -> bool| ctx.abilities.iter().find(|a| a.ready && test(a.ability));
+	if !ctx.me.hidden {
+		if let Some(conceal) = ready(&|a| a == Ability::Conceal) {
+			return use_on(conceal.accessory, ctx.me.character);
+		}
+	}
+	if let Some(zone) = ready(&|a| matches!(a, Ability::Zone(reach) if zone_reaches(reach, distance))) {
+		return use_on(zone.accessory, target);
+	}
+	if let Some(weapon) = ready_attack(ctx.attacks, distance) {
+		return use_on(weapon.accessory, target);
+	}
+	ready(&|a| a == Ability::Summon).and_then(|summon| use_on(summon.accessory, target))
+}
+
+/// Whether a zone placed per `reach` covers a target `distance` m away.
+fn zone_reaches(reach: ZoneReach, distance: f32) -> bool {
+	match reach {
+		ZoneReach::AtTarget => true,
+		ZoneReach::AtSelf { radius } => distance <= radius * ATTACK_RANGE_FACTOR,
+		ZoneReach::Aimed { range } => distance <= range * ATTACK_RANGE_FACTOR,
+	}
+}
+
+/// Heal `target`: itself at once; an ally once within `HEAL_RANGE_FACTOR` of the heal's
+/// reach, walking toward it until then and facing it to heal.
+fn heal(intellect: &mut Intellect, ctx: &ThinkContext, target: CharacterId) -> Option<NavRequest> {
+	let actuation = &mut intellect.actuation;
+	if target == ctx.me.character {
+		let option = ready_heal(ctx.abilities, |own, _| own)?;
+		actuation.action = Some(ActionRequest {
+			accessory: option.accessory,
+			target,
+		});
+		return None;
+	}
+	let (Some(ally), Some(option)) = (ctx.observed(target), ready_heal(ctx.abilities, |_, allies| allies)) else {
+		return None;
+	};
+	if ctx.me.position.distance(ally.position) <= heal_reach(option) * HEAL_RANGE_FACTOR {
+		actuation.face_target = Some(ally.position);
+		actuation.action = Some(ActionRequest {
+			accessory: option.accessory,
+			target,
+		});
+		return actuation.move_target.take().map(|_| NavRequest::Stop);
+	}
+	actuation.face_target = None;
+	if !with_timer(&mut actuation.timers, TimerId::Heal, HEAL_REPLAN_INTERVAL) {
+		return None;
+	}
+	actuation.move_target = Some(ally.position);
+	Some(NavRequest::MoveTo(ally.position))
 }
 
 #[cfg(test)]
@@ -368,5 +434,116 @@ mod tests {
 		assert_eq!(think(&mut i, &ctx, &mut rng), Some(NavRequest::Stop));
 		assert_eq!(i.decision.goal, Goal::Flee { from: CharacterId(2) });
 		assert_eq!(i.actuation.face_target, None);
+	}
+
+	fn ability(id: u32, ability: Ability) -> crate::AbilityOption {
+		crate::AbilityOption {
+			accessory: mythic_ids::AccessoryId(id),
+			ready: true,
+			ability,
+		}
+	}
+
+	#[test]
+	fn combat_abilities_follow_kotlins_order() {
+		use mythic_ids::AccessoryId;
+		let factions = factions();
+		let target = [observed(2, 10.0, 0.0, PLAYER)];
+		let claws = [AttackOption {
+			accessory: AccessoryId(1),
+			range: 2.0,
+			ready: true,
+		}];
+		let vanish = ability(2, Ability::Conceal);
+		let ring = ability(3, Ability::Zone(ZoneReach::AtTarget));
+		let pet = ability(4, Ability::Summon);
+		let use_on = |accessory, target| Some(ActionRequest { accessory: AccessoryId(accessory), target: CharacterId(target) });
+		let options = [pet, ring, vanish];
+		let mut ctx = context(observer(AiProfile::default()), &target, &factions, None);
+		ctx.attacks = &claws;
+		ctx.abilities = &options;
+		assert_eq!(combat_action(&ctx, CharacterId(2), 1.0), use_on(2, 1), "conceal first, on itself");
+		ctx.me.hidden = true;
+		assert_eq!(combat_action(&ctx, CharacterId(2), 1.0), use_on(3, 2), "then a zone at the target");
+		let no_ring = [pet, vanish];
+		ctx.abilities = &no_ring;
+		assert_eq!(combat_action(&ctx, CharacterId(2), 1.0), use_on(1, 2), "then a weapon in reach");
+		assert_eq!(combat_action(&ctx, CharacterId(2), 10.0), use_on(4, 2), "else a summon");
+		let cooling = [crate::AbilityOption { ready: false, ..pet }];
+		ctx.abilities = &cooling;
+		assert_eq!(combat_action(&ctx, CharacterId(2), 10.0), None);
+
+		// Zones placed at the user or along the aim count only when they reach.
+		let ring_here = [ability(5, Ability::Zone(ZoneReach::AtSelf { radius: 4.0 }))];
+		ctx.attacks = &[];
+		ctx.abilities = &ring_here;
+		assert_eq!(combat_action(&ctx, CharacterId(2), 3.0), use_on(5, 2));
+		assert_eq!(combat_action(&ctx, CharacterId(2), 5.0), None);
+		let lobbed = [ability(6, Ability::Zone(ZoneReach::Aimed { range: 20.0 }))];
+		ctx.abilities = &lobbed;
+		assert_eq!(combat_action(&ctx, CharacterId(2), 17.0), use_on(6, 2));
+		assert_eq!(combat_action(&ctx, CharacterId(2), 19.0), None);
+	}
+
+	#[test]
+	fn a_healer_walks_to_its_ally_then_heals_it() {
+		let factions = factions();
+		let mut ally = observed(3, 10.0, 0.0, MONSTERS);
+		ally.health = 0.4;
+		let others = [ally];
+		let mend = [ability(
+			7,
+			Ability::Heal {
+				reach: crate::HealReach::Target { range: 5.0 },
+				own: true,
+				allies: true,
+			},
+		)];
+		let mut ctx = context(observer(AiProfile::default()), &others, &factions, None);
+		ctx.abilities = &mend;
+		let mut i = Intellect::default();
+		let mut rng = 1;
+		assert_eq!(think(&mut i, &ctx, &mut rng), Some(NavRequest::MoveTo(Vector3::new(10.0, 0.0, 0.0))));
+		assert_eq!(i.decision.goal, Goal::Heal { target: CharacterId(3) });
+		assert_eq!(i.actuation.action, None);
+
+		ctx.me.position = Vector3::new(6.0, 0.0, 0.0);
+		ctx.elapsed = 1.0;
+		assert_eq!(think(&mut i, &ctx, &mut rng), Some(NavRequest::Stop));
+		assert_eq!(
+			i.actuation.action,
+			Some(ActionRequest {
+				accessory: mythic_ids::AccessoryId(7),
+				target: CharacterId(3)
+			})
+		);
+		assert_eq!(i.actuation.face_target, Some(Vector3::new(10.0, 0.0, 0.0)));
+	}
+
+	#[test]
+	fn a_wounded_character_uses_its_heal_on_itself() {
+		let factions = factions();
+		let none: [Observed; 0] = [];
+		let salve = [ability(
+			8,
+			Ability::Heal {
+				reach: crate::HealReach::Holder,
+				own: true,
+				allies: false,
+			},
+		)];
+		let mut me = observer(AiProfile::default());
+		me.health = 0.5;
+		let mut ctx = context(me, &none, &factions, None);
+		ctx.abilities = &salve;
+		let mut i = Intellect::default();
+		think(&mut i, &ctx, &mut 1);
+		assert_eq!(
+			i.actuation.action,
+			Some(ActionRequest {
+				accessory: mythic_ids::AccessoryId(8),
+				target: CharacterId(1)
+			})
+		);
 	}
 }

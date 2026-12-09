@@ -41,7 +41,7 @@ Using it places a **zone** (`World.zones`, owned by the user) of `radius` m for 
 |---|---|
 | `self` (default) | The user's feet, at once |
 | `aim` (needs `range`) | Where a ray along the aim within `range` first hits (a wall, a body), or the ray's end on a miss. It resolves next step (`Purpose::PlaceZone`). |
-| `target` | The AI user's chosen target's feet, at once. Without a target nothing is placed, but the cost is spent. |
+| `target` | The AI user's chosen target's feet, at once. Without a target nothing is placed, but the cost is spent. AI minds cast such zones at their attack target whenever ready ([ai](ai.md#abilities)). |
 
 **Every step** (`combat::zones::update`, after periodic damage):
 1. Zones count down; the expired go.
