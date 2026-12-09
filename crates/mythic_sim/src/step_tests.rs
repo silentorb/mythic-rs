@@ -36,6 +36,8 @@ struct Arena {
 	hero_body: BodyId,
 	/// Rays crossing `y = wall` hit the world.
 	wall: Option<f32>,
+	/// Rays reaching `z = 0` from above hit the world (the floor).
+	ground: bool,
 }
 
 fn arena() -> Arena {
@@ -59,6 +61,7 @@ fn arena_with(documents: &[mythic_data::DataDocument]) -> Arena {
 		hero,
 		hero_body,
 		wall: None,
+		ground: false,
 	}
 }
 
@@ -165,7 +168,8 @@ impl Arena {
 					'march: for i in 0..=steps {
 						let t = i as f32 / steps as f32;
 						let p = mythic_combat::along(from, Vector3::new(to.x - from.x, to.y - from.y, to.z - from.z), t);
-						if self.wall.is_some_and(|y| (from.y - y) * (p.y - y) <= 0.0 && from.y != y) {
+						let on_ground = self.ground && from.z > 0.0 && p.z <= 0.0;
+						if on_ground || self.wall.is_some_and(|y| (from.y - y) * (p.y - y) <= 0.0 && from.y != y) {
 							results.push(PhysicsResult {
 								query: query.id,
 								hit: Hit::World,
@@ -938,4 +942,211 @@ fn hidden_players_are_unseen_by_enemy_ai_until_the_status_ends() {
 	a.run(5.0, false);
 	assert!(!a.sim.is_hidden(a.hero));
 	assert!(attacking(&a, wanderer));
+}
+
+// ---- Damage over time, hazard zones and area missiles (docs/features/hazards.md) ----
+
+const HAZARD: ActionCategoryId = ActionCategoryId(3);
+const GRENADE: ActionCategoryId = ActionCategoryId(4);
+const IGNITE: ActionCategoryId = ActionCategoryId(5);
+const PYRE: ActionCategoryId = ActionCategoryId(6);
+
+/// The fixture plus:
+/// - a `fire` type resisted by `fire_resistance`; `burning`: 4 fire per 1 s
+/// - `ignite` (category ignite): raycast `burning` for 10 s on enemies within 5 m
+/// - `ring` (category hazard): a zone of radius 3 at the user for 1 s applying `burning`
+///   (refresh 0.5) to enemies
+/// - `grenade` (category grenade): 40 physical, 10 m/s, 45° up, gravity 10, fuse 3, blast 4
+///   with falloff 0.5 (from the eye it lands about 11 m ahead after about 1.6 s)
+/// - an `ally` (the hero's faction)
+fn hazard_arena() -> Arena {
+	patched_arena(|name, text| match name {
+		"stats" => text.replacen("\"stats\": [", r#""stats": [ { "key": "fire_resistance", "kind": "attribute" },"#, 1),
+		"damage_types" => text.replacen(
+			r#""damage_types": ["#,
+			r#""damage_types": [ { "id": "fire", "resisted_by": ["fire_resistance"] },"#,
+			1,
+		),
+		"action_categories" => text.replacen(
+			r#"{ "id": "mobility", "description": "Movement abilities (Shift / B)." }"#,
+			r#"{ "id": "mobility", "description": "Movement abilities (Shift / B)." }, { "id": "hazard" }, { "id": "grenade" }, { "id": "ignite" }, { "id": "pyre" }"#,
+			1,
+		),
+		"accessories" => text.replacen(
+			r#""accessories": ["#,
+			r#""accessories": [
+				{ "id": "burning", "tags": ["burning"], "effects": [ { "trigger": "tick", "kind": "damage",
+					"damages": [ { "type": "fire", "amount": 4 } ], "interval": 1 } ] },
+				{ "id": "ignite", "category": "ignite", "effects": [ { "trigger": "primary", "kind": "add_accessory",
+					"accessory": "burning", "duration": 10, "recipient": "raycast", "range": 5,
+					"conditions": [ { "kind": "relationship", "is": ["enemy"] } ] } ] },
+				{ "id": "ring", "category": "hazard", "effects": [ { "trigger": "primary", "kind": "zone", "radius": 3,
+					"duration": 1, "status": "burning", "refresh": 0.5,
+					"conditions": [ { "kind": "relationship", "is": ["enemy"] } ] } ] },
+				{ "id": "pyre", "category": "pyre", "effects": [ { "trigger": "primary", "kind": "zone", "radius": 1,
+					"duration": 1, "status": "burning", "refresh": 0.5, "place": "aim", "range": 6 } ] },
+				{ "id": "grenade", "category": "grenade", "effects": [ { "trigger": "primary", "kind": "missile",
+					"damages": [ { "type": "physical", "amount": 40 } ], "speed": 10, "range": 60, "pitch": 45,
+					"gravity": 10, "fuse": 3, "blast_radius": 4, "falloff": 0.5 } ] },"#,
+			1,
+		),
+		"characters" => text
+			.replacen(
+				r#""accessories": ["stamina_regen", "sword", "missile_wand", "dash"]"#,
+				r#""accessories": ["stamina_regen", "sword", "missile_wand", "dash", "ring", "grenade", "ignite", "pyre"]"#,
+				1,
+			)
+			.replacen(r#""characters": ["#, r#""characters": [ { "id": "ally", "faction": "player" },"#, 1),
+		_ => text,
+	})
+}
+
+fn holds_burning(a: &Arena, character: CharacterId) -> bool {
+	let defs = a.sim.definitions.as_ref().unwrap();
+	let tag = mythic_definitions::tags::tag_id(&defs.tags, "burning").unwrap();
+	a.sim.world.character(character).unwrap().tags.has(tag)
+}
+
+fn damaged_by(events: &[SimEvent], target: CharacterId) -> Vec<(Option<CharacterId>, f64)> {
+	events
+		.iter()
+		.filter_map(|e| match e {
+			SimEvent::Damaged { target: t, source, amount, .. } if *t == target => Some((*source, *amount)),
+			_ => None,
+		})
+		.collect()
+}
+
+#[test]
+fn burning_deals_fire_each_second_credited_to_its_applier() {
+	let mut a = hazard_arena();
+	let (enemy, _) = a.spawn("wanderer", 0.0, 2.0, false);
+	a.press(IGNITE);
+	a.step(None, false);
+	assert!(holds_burning(&a, enemy));
+	// 4 fire per second, credited to the hero.
+	let events = a.run(2.05, false);
+	assert_eq!(damaged_by(&events, enemy), vec![(Some(a.hero), 4.0), (Some(a.hero), 4.0)]);
+	assert!((a.health(enemy) - 92.0).abs() < 1e-9);
+	// Resisted like any fire: 50% fire resistance halves it.
+	let defs = a.sim.definitions.clone().unwrap();
+	let resist = mythic_resourceful::stat_id(&defs.stats, "fire_resistance").unwrap();
+	let index = a.sim.world.characters.iter().position(|c| c.id == enemy).unwrap();
+	a.sim.world.characters[index].stats.effective[resist.index()] = 50.0;
+	a.run(1.0, false);
+	assert!((a.health(enemy) - 90.0).abs() < 1e-9);
+	// Burning kills.
+	a.wound(enemy, 88.0);
+	let events = a.run(1.0, false);
+	assert!(died(&events, enemy));
+}
+
+#[test]
+fn zones_keep_burning_enemies_inside_and_spare_allies() {
+	let mut a = hazard_arena();
+	let (enemy, _) = a.spawn("wanderer", 2.0, 0.0, false);
+	let (ally, _) = a.spawn("ally", -2.0, 0.0, false);
+	let (far, _) = a.spawn("wanderer", 0.0, 8.0, false);
+	a.press(HAZARD);
+	assert_eq!(a.sim.zones().len(), 1);
+	a.step(None, false);
+	assert!(holds_burning(&a, enemy));
+	assert!(!holds_burning(&a, ally) && !holds_burning(&a, far) && !holds_burning(&a, a.hero));
+	// The zone lasts 1 s; its status lapses `refresh` (0.5 s) later.
+	a.run(1.1, false);
+	assert!(a.sim.zones().is_empty());
+	assert!(holds_burning(&a, enemy));
+	a.run(0.6, false);
+	assert!(!holds_burning(&a, enemy));
+}
+
+#[test]
+fn grenades_arc_rest_on_the_floor_then_explode_with_falloff() {
+	let mut a = hazard_arena();
+	a.ground = true;
+	let (ally, _) = a.spawn("ally", 1.0, 1.0, false);
+	let events = a.press(GRENADE);
+	assert!(events.iter().any(|e| matches!(e, SimEvent::Activated { kind: ActivationKind::Missile, .. })));
+	// It arcs up and comes down onto the floor, then waits.
+	let mut landed = None;
+	for _ in 0..(2.5 / DT) as u32 {
+		a.step(None, false);
+		if let Some(m) = a.sim.missiles().first().filter(|m| m.resting) {
+			landed = Some(m.position);
+			break;
+		}
+	}
+	let landed = landed.expect("the grenade comes to rest before its fuse");
+	assert!(landed.z.abs() < 0.05 && landed.y > 2.0, "{landed:?}");
+	// Put enemies at the blast centre's torso height and at 2 m (half the radius) away.
+	let (near, near_body) = a.spawn("wanderer", landed.x, landed.y, false);
+	let (mid, _) = a.spawn("wanderer", landed.x + 2.0, landed.y, false);
+	let (outside, _) = a.spawn("wanderer", landed.x + 6.0, landed.y, false);
+	let _ = near_body;
+	let events = a.run(2.0, false);
+	assert!(a.sim.missiles().is_empty());
+	assert!(events.iter().any(|e| matches!(e, SimEvent::Exploded { source, radius, .. } if *source == a.hero && *radius == 4.0)));
+	// Falloff 0.5^(d/4): the near one (torso 0.9 m above the blast) loses about 34.8, the
+	// one 2 m out (about 2.19 m) about 27.4; outside the radius nothing.
+	let lost = |c| 100.0 - a.health(c);
+	let expected = |d: f64| 40.0 * 0.5f64.powf(d / 4.0);
+	assert!((lost(near) - expected(0.9)).abs() < 0.5, "{}", lost(near));
+	assert!((lost(mid) - expected((4.0f64 + 0.81).sqrt())).abs() < 0.5, "{}", lost(mid));
+	assert_eq!(lost(outside), 0.0);
+	assert!(events.iter().any(|e| matches!(e, SimEvent::Wounded { target, .. } if *target == near)));
+	// Never the thrower or its allies.
+	assert_eq!((a.health(a.hero), a.health(ally)), (100.0, 100.0));
+}
+
+#[test]
+fn a_blast_missile_hitting_a_body_explodes_at_once() {
+	let mut a = hazard_arena();
+	a.ground = true;
+	// On the grenade's descent (about 1.65 m up at 10 m out): it meets the enemy before the floor.
+	let (enemy, _) = a.spawn("wanderer", 0.0, 10.0, false);
+	let events = a.press(GRENADE);
+	assert!(!events.iter().any(|e| matches!(e, SimEvent::Exploded { .. })));
+	let mut exploded = false;
+	for _ in 0..(2.0 / DT) as u32 {
+		let events = a.step(None, false);
+		assert!(a.sim.missiles().iter().all(|m| !m.resting), "it should not land first");
+		if events.iter().any(|e| matches!(e, SimEvent::Exploded { .. })) {
+			exploded = true;
+			break;
+		}
+	}
+	assert!(exploded, "a body hit detonates before the fuse");
+	assert!(a.health(enemy) < 100.0);
+}
+
+#[test]
+fn aimed_zones_land_where_the_ray_stops() {
+	// A wall 4 m ahead: the zone lands on it (next step).
+	let mut a = hazard_arena();
+	a.wall = Some(4.0);
+	a.press(PYRE);
+	assert!(a.sim.zones().is_empty(), "placed when the ray resolves");
+	a.step(None, false);
+	let zone = a.sim.zones()[0];
+	assert!((zone.position.y - 4.0).abs() < 0.05 && zone.owner == a.hero, "{zone:?}");
+	// Nothing in the way: at the ray's end, 6 m out.
+	let mut a = hazard_arena();
+	a.press(PYRE);
+	a.step(None, false);
+	assert!((a.sim.zones()[0].position.y - 6.0).abs() < 0.05);
+}
+
+#[test]
+fn burning_from_an_ally_does_not_hurt() {
+	let mut a = hazard_arena();
+	let (ally, _) = a.spawn("ally", 0.0, 2.0, false);
+	let defs = a.sim.definitions.clone().unwrap();
+	let burning = mythic_definitions::accessories::accessory_index(&defs.accessories, "burning").unwrap();
+	let index = a.sim.world.characters.iter().position(|c| c.id == ally).unwrap();
+	let hero = a.hero;
+	let mythic_world::World { characters, ids, .. } = &mut a.sim.world;
+	mythic_accessories::add_sourced(&mut characters[index], &defs, &mut ids.next_accessory, burning, Some(5.0), Some(hero))
+		.unwrap();
+	a.run(2.1, false);
+	assert_eq!(a.health(ally), 100.0, "credited to an ally: harmless");
 }

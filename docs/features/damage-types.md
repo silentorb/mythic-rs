@@ -53,7 +53,7 @@ The attack's parts are validated with the accessory and effect as context:
 - no type may repeat
 - amounts must be positive and finite
 
-The old single `damage` field is rejected as an unknown field. Melee hits deal the attack's parts. A missile carries its parts from launch to impact. When the attack names [skills](skills.md), every part is scaled by the attacker's skill multiplier at dispatch, before resistances.
+The old single `damage` field is rejected as an unknown field. Melee hits deal the attack's parts. A missile carries its parts from launch to impact (or to its blast, scaled by falloff). Periodic `damage` effects deal their parts on each interval ([hazards](hazards.md)). When the attack names [skills](skills.md), every part is scaled by the attacker's skill multiplier at dispatch, before resistances.
 
 **Untyped** parts (`damage_type: None`) can't be declared in data. They are for hosts and rules that deal damage outside the type system: `Sim::queue_damage` / `mythic_sim_debug_damage` (debug and automation), and later environment sources. No resistance applies to them.
 

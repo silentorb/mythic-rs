@@ -117,6 +117,7 @@ typedef struct MythicPhysicsResult {
 #define MYTHIC_EVENT_ACTIVATED 5u      /* character_id used accessory other_id; detail = MYTHIC_ACTIVATION_* */
 #define MYTHIC_EVENT_MISSILE_IMPACT 6u /* a missile hit at pose.x/y/z */
 #define MYTHIC_EVENT_WOUNDED 7u        /* an attack hurt character_id at pose.x/y/z; the blow travelled along pose.yaw/pitch */
+#define MYTHIC_EVENT_EXPLODED 9u       /* other_id's blast missile detonated at pose.x/y/z, radius in amount */
 #define MYTHIC_EVENT_AFFECTED 8u       /* a raycast/area effect of other_id's accessory (definition index in detail) applied to character_id */
 
 /* DAMAGED detail for untyped damage (debug, environment); otherwise a damage type index. */
@@ -141,6 +142,15 @@ typedef struct MythicMissileView {
 	float x, y, z;
 	float vel_x, vel_y, vel_z;
 } MythicMissileView;
+
+/* A hazard zone: it re-applies a status to those inside while remaining > 0. */
+typedef struct MythicZoneView {
+	uint32_t zone_id;
+	uint32_t owner_id; /* the character whose effect placed it */
+	float x, y, z;
+	float radius;
+	float remaining; /* seconds left */
+} MythicZoneView;
 
 typedef struct MythicCategoryView {
 	int32_t definition; /* the category's active accessory definition index, -1 = none held */
@@ -203,6 +213,7 @@ MythicStatus mythic_sim_step(
 /* Events from the last step / missiles in flight; valid until the next call on this thread. */
 MythicStatus mythic_sim_events(const MythicSim *sim, const MythicEvent **out_events, size_t *out_count);
 MythicStatus mythic_sim_missiles(const MythicSim *sim, const MythicMissileView **out_missiles, size_t *out_count);
+MythicStatus mythic_sim_zones(const MythicSim *sim, const MythicZoneView **out_zones, size_t *out_count);
 /* HUD state for a player's character. */
 MythicStatus mythic_sim_player_view(const MythicSim *sim, uint32_t player_id, MythicPlayerView *out_view);
 /* A body's character state (automation/debug). */

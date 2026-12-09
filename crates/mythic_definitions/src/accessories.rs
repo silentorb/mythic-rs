@@ -49,12 +49,54 @@ pub enum EffectKind {
 	/// head whose capsule reaches into that sector. Hits resolve through physics services.
 	/// `damages`: the typed parts each struck body takes.
 	Melee { damages: DamageParts, range: f32, arc: Option<f32> },
-	/// Launch a missile along the aim at `speed` m/s that flies at most `range` m, dealing
-	/// `damages` to the body it hits.
-	Missile { damages: DamageParts, speed: f32, range: f32 },
+	/// Launch a missile along the aim (raised by `pitch` radians) at `speed` m/s that flies at
+	/// most `range` m, falling at `gravity` m/s², dealing `damages` to the body it hits; with a
+	/// `blast` it detonates instead (on a body hit, at `fuse` end, or when its range is spent),
+	/// resting where it lands meanwhile. See docs/features/hazards.md.
+	Missile {
+		damages: DamageParts,
+		speed: f32,
+		range: f32,
+		pitch: f32,
+		gravity: f32,
+		fuse: Option<f32>,
+		blast: Option<Blast>,
+	},
+	/// Tick: deal `damages` every `interval` s (the first one interval after it is gained),
+	/// through the damage pipeline, credited to whoever applied the accessory.
+	Damage { damages: DamageParts, interval: f64 },
+	/// Place a hazard zone of `radius` m for `duration` s at `place`; every step it re-adds
+	/// accessory `status` for `refresh` s to each living character inside meeting the
+	/// effect's conditions (judged from its owner).
+	Zone {
+		radius: f32,
+		duration: f64,
+		status: usize,
+		refresh: f64,
+		place: ZonePlace,
+	},
 	/// Passive: while held (and its conditions met), the holder is hidden from enemies'
 	/// AI perception (Kotlin `invisible`, Unreal `Tag_Actor_Invisible_To_Enemies`).
 	Hidden,
+}
+
+/// A missile's detonation: every living body within `radius` m takes its damage scaled by
+/// `falloff^(distance / radius)` (`falloff` is the fraction dealt at the edge).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Blast {
+	pub radius: f32,
+	pub falloff: f32,
+}
+
+/// Where a `zone` effect places its zone.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ZonePlace {
+	/// At the user's feet.
+	Holder,
+	/// Where a ray along the user's aim within `range` m first hits (its end on a miss).
+	Aim { range: f32 },
+	/// At the AI user's chosen target's feet.
+	Target,
 }
 
 impl EffectKind {
@@ -246,6 +288,16 @@ struct RawEffect {
 	conditions: Vec<RawCondition>,
 	#[serde(default)]
 	cooldown_paused_by: Vec<String>,
+	interval: Option<f64>,
+	radius: Option<f32>,
+	status: Option<String>,
+	refresh: Option<f64>,
+	place: Option<String>,
+	pitch: Option<f32>,
+	gravity: Option<f32>,
+	fuse: Option<f32>,
+	blast_radius: Option<f32>,
+	falloff: Option<f32>,
 }
 
 #[derive(Deserialize)]
@@ -366,6 +418,16 @@ fn check_fields(at: &Where, raw: &RawEffect, allowed: &[&str]) -> Result<(), Def
 		("range", raw.range.is_some()),
 		("speed", raw.speed.is_some()),
 		("arc", raw.arc.is_some()),
+		("interval", raw.interval.is_some()),
+		("radius", raw.radius.is_some()),
+		("status", raw.status.is_some()),
+		("refresh", raw.refresh.is_some()),
+		("place", raw.place.is_some()),
+		("pitch", raw.pitch.is_some()),
+		("gravity", raw.gravity.is_some()),
+		("fuse", raw.fuse.is_some()),
+		("blast_radius", raw.blast_radius.is_some()),
+		("falloff", raw.falloff.is_some()),
 	];
 	for (field, is_present) in present {
 		if is_present && !allowed.contains(&field) {
@@ -498,12 +560,98 @@ fn parse_effect(
 			)
 		}
 		"missile" => {
-			check_fields(at, raw, &["damages", "range", "speed"])?;
+			check_fields(
+				at,
+				raw,
+				&["damages", "range", "speed", "pitch", "gravity", "fuse", "blast_radius", "falloff"],
+			)?;
+			let pitch = match raw.pitch {
+				None => 0.0,
+				Some(p) if p.is_finite() && (-90.0..=90.0).contains(&p) => p.to_radians(),
+				Some(_) => return Err(at.err("'pitch' must be in [-90, 90] degrees")),
+			};
+			let gravity = match raw.gravity {
+				None => 0.0,
+				Some(g) => non_negative(at, "gravity", f64::from(g))? as f32,
+			};
+			let blast = match raw.blast_radius {
+				None => {
+					if raw.fuse.is_some() || raw.falloff.is_some() {
+						return Err(at.err("'fuse' and 'falloff' need a 'blast_radius'"));
+					}
+					None
+				}
+				Some(_) => {
+					let falloff = match raw.falloff {
+						None => 1.0,
+						Some(f) if f.is_finite() && (0.0..=1.0).contains(&f) => f,
+						Some(_) => return Err(at.err("'falloff' must be in [0, 1]")),
+					};
+					Some(Blast {
+						radius: positive_f32(at, "blast_radius", &raw.blast_radius)?,
+						falloff,
+					})
+				}
+			};
+			let fuse = match raw.fuse {
+				None => None,
+				Some(_) => Some(positive_f32(at, "fuse", &raw.fuse)?),
+			};
 			(
 				EffectKind::Missile {
 					damages: parse_damages(at, &raw.damages, types)?,
 					speed: positive_f32(at, "speed", &raw.speed)?,
 					range: positive_f32(at, "range", &raw.range)?,
+					pitch,
+					gravity,
+					fuse,
+					blast,
+				},
+				&[Trigger::Primary, Trigger::Secondary],
+			)
+		}
+		"damage" => {
+			check_fields(at, raw, &["damages", "interval"])?;
+			(
+				EffectKind::Damage {
+					damages: parse_damages(at, &raw.damages, types)?,
+					interval: positive(at, "interval", required(at, "interval", &raw.interval)?)?,
+				},
+				&[Trigger::Tick],
+			)
+		}
+		"zone" => {
+			check_fields(at, raw, &["radius", "duration", "status", "refresh", "place", "range"])?;
+			let target = required(at, "status", &raw.status)?;
+			let status = ids
+				.iter()
+				.position(|id| *id == target)
+				.ok_or_else(|| at.err(format!("unknown accessory '{target}'")))?;
+			let place = match raw.place.as_deref().unwrap_or("self") {
+				"self" => {
+					if raw.range.is_some() {
+						return Err(at.err("'range' only applies to place 'aim'"));
+					}
+					ZonePlace::Holder
+				}
+				"aim" => ZonePlace::Aim {
+					range: positive_f32(at, "range", &raw.range)?,
+				},
+				"target" => {
+					if raw.range.is_some() {
+						return Err(at.err("'range' only applies to place 'aim'"));
+					}
+					ZonePlace::Target
+				}
+				other => return Err(at.err(format!("unknown place '{other}' (expected self, aim or target)"))),
+			};
+			(
+				EffectKind::Zone {
+					radius: positive_f32(at, "radius", &raw.radius)?,
+					duration: positive(at, "duration", required(at, "duration", &raw.duration)?)?,
+					status,
+					refresh: positive(at, "refresh", required(at, "refresh", &raw.refresh)?)?,
+					place,
 				},
 				&[Trigger::Primary, Trigger::Secondary],
 			)
@@ -612,7 +760,8 @@ fn parse_conditions(
 	if raw.conditions.is_empty() {
 		return Ok(Vec::new());
 	}
-	let conditional = takes_recipient(kind) || matches!(kind, EffectKind::Modifier { .. } | EffectKind::Hidden);
+	let conditional =
+		takes_recipient(kind) || matches!(kind, EffectKind::Modifier { .. } | EffectKind::Hidden | EffectKind::Zone { .. });
 	if !conditional {
 		return Err(at.err(format!("kind '{}' does not take conditions", raw.kind)));
 	}

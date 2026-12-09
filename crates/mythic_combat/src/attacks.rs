@@ -61,7 +61,15 @@ pub fn dispatch(
 				},
 			));
 		}
-		EffectKind::Missile { damages, speed, range } => {
+		EffectKind::Missile {
+			damages,
+			speed,
+			range,
+			pitch,
+			gravity,
+			fuse,
+			blast,
+		} => {
 			launch(
 				world,
 				Launch {
@@ -72,6 +80,10 @@ pub fn dispatch(
 					speed,
 					range,
 					damages,
+					pitch,
+					gravity,
+					fuse,
+					blast,
 				},
 			);
 		}
@@ -147,8 +159,9 @@ pub fn resolve(
 	events: &mut Vec<SimEvent>,
 ) -> (u32, Vec<(CharacterId, SimError)>) {
 	let mut errors = Vec::new();
-	// Recipient-effect failures (kept apart: `hurt` borrows `errors`).
+	// Recipient-effect and blast failures (kept apart: `hurt` borrows `errors`).
 	let mut effect_errors = Vec::new();
+	let mut blast_errors = Vec::new();
 	// Damage `target`; a blow that deals damage also wounds at `point` along `direction`.
 	let mut hurt = |world: &mut World, blow: Blow, events: &mut Vec<SimEvent>| {
 		match apply_damage(world, definitions, blow.target, &blow.damages, Some(blow.source), events) {
@@ -167,8 +180,24 @@ pub fn resolve(
 			Purpose::MissileSegment(missile) => {
 				let Some(hit) = hits.next() else { continue };
 				let Some(index) = world.missiles.iter().position(|m| m.id == missile) else { continue };
-				let missile = world.missiles.remove(index);
 				events.push(SimEvent::MissileImpact { point: hit.point });
+				if world.missiles[index].blast.is_some() {
+					// A blast missile hitting level geometry with fuse left rests there;
+					// otherwise (a body, or no fuse left) it detonates at the hit.
+					let on_world = !matches!(hit.hit, Hit::Body(b) if struck(world, b).is_some());
+					let fuse_left = world.missiles[index].fuse_remaining.is_some_and(|f| f > 0.0);
+					if on_world && fuse_left {
+						let resting = &mut world.missiles[index];
+						resting.position = hit.point;
+						resting.velocity = Vector3::ZERO;
+						resting.resting = true;
+					} else {
+						let missile = world.missiles.remove(index);
+						blast_errors.extend(crate::missiles::detonate(world, definitions, &missile, hit.point, events));
+					}
+					continue;
+				}
+				let missile = world.missiles.remove(index);
 				if let Hit::Body(body) = hit.hit {
 					if let Some(target) = struck(world, body) {
 						let blow = Blow {
@@ -180,6 +209,12 @@ pub fn resolve(
 						};
 						hurt(world, blow, events);
 					}
+				}
+			}
+			Purpose::PlaceZone { order, end } => {
+				let point = hits.next().map_or(end, |hit| hit.point);
+				if let Err(e) = crate::zones::place(world, definitions, order, point) {
+					effect_errors.push((order.owner, e));
 				}
 			}
 			Purpose::Raycast(used) => {
@@ -223,5 +258,6 @@ pub fn resolve(
 	}
 	let unknown = results.iter().filter(|r| !pending.iter().any(|(q, _)| *q == r.query)).count() as u32;
 	errors.extend(effect_errors);
+	errors.extend(blast_errors);
 	(unknown, errors)
 }

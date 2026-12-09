@@ -12,14 +12,13 @@ pub mod events;
 use mythic_ai::Intellect;
 use mythic_definitions::damage_types::DamageParts;
 use mythic_definitions::action_categories::ActionCategoryId;
+use mythic_definitions::accessories::Blast;
 use mythic_definitions::tags::TagCounts;
 use mythic_factions::FactionId;
-use mythic_ids::{AccessoryId, BodyId, CharacterId, ControllerId, IdCounters, MissileId, PlayerId};
+use mythic_ids::{AccessoryId, BodyId, CharacterId, ControllerId, IdCounters, MissileId, PlayerId, ZoneId};
 use mythic_math::Vector3;
 use mythic_resourceful::{Modifier, StatBlock};
 
-/// RH Z-up pose. `yaw` is counter-clockwise about +Z (0 faces +Y); `pitch` is
-/// about the body's right axis, positive looks up.
 /// A missile in flight (launched and advanced by `mythic_combat::missiles`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Missile {
@@ -34,9 +33,38 @@ pub struct Missile {
 	pub damages: DamageParts,
 	/// Metres it may still travel; it is removed once this reaches 0.
 	pub remaining_range: f32,
+	/// Downward acceleration, m/s² (0: flies straight).
+	pub gravity: f32,
+	/// Seconds until it detonates (blast missiles with a fuse).
+	pub fuse_remaining: Option<f32>,
+	/// Detonates instead of hitting one body (see `combat::missiles`).
+	pub blast: Option<Blast>,
+	/// Came to rest on level geometry: it waits for its fuse.
+	pub resting: bool,
 }
 
-/// What to launch: from `origin` along unit `direction`.
+/// A hazard zone: while it lasts it re-applies `status` to living characters within
+/// `radius` of `position` that meet the conditions of the effect that placed it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Zone {
+	pub id: ZoneId,
+	/// The character whose effect placed it (conditions are judged from it; statuses it
+	/// applies are credited to it).
+	pub owner: CharacterId,
+	pub position: Vector3,
+	pub radius: f32,
+	/// Seconds left.
+	pub remaining: f64,
+	/// Accessory definition it applies, for `refresh` s.
+	pub status: usize,
+	pub refresh: f64,
+	/// The placing effect (accessory definition and effect index), for its conditions.
+	pub accessory: usize,
+	pub effect: usize,
+}
+
+/// RH Z-up pose. `yaw` is counter-clockwise about +Z (0 faces +Y); `pitch` is
+/// about the body's right axis, positive looks up.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Pose {
 	pub x: f32,
@@ -104,8 +132,12 @@ pub struct Accessory {
 	pub definition: usize,
 	/// Seconds until it expires; `None` is permanent.
 	pub remaining: Option<f64>,
-	/// Remaining cooldown per effect (indexed like the definition's effects).
+	/// Remaining cooldown per effect (indexed like the definition's effects). For a tick
+	/// `damage` effect it is the time until its next hit.
 	pub cooldowns: Vec<f64>,
+	/// The character whose effect or zone added it; `None` when self-applied or
+	/// environmental. Periodic damage is credited to it.
+	pub source: Option<CharacterId>,
 }
 
 /// Last-known physical state of a body, reported by the client each step.
@@ -153,6 +185,7 @@ pub struct World {
 	pub bodies: Vec<Body>,
 	pub controllers: Vec<Controller>,
 	pub missiles: Vec<Missile>,
+	pub zones: Vec<Zone>,
 	pub ids: IdCounters,
 }
 

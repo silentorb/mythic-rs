@@ -12,7 +12,8 @@ Unreal inspiration (organization only): `Simulation/Combat` (`AttackEffect`, `Pr
 |--------|------|
 | `mythic_combat` (crate root) | `Aim { origin, direction }`, `eye(pose)` (pose + `EYE_HEIGHT` 1.6 m), `look_direction(yaw, pitch)` = `(-sin y·cos p, cos y·cos p, sin p)`, `look_aim`, `aim_at`, `TORSO_HEIGHT` 0.9 m |
 | `mythic_combat::attacks` | `dispatch` turns a used attack effect into a missile or a melee query; `resolve` applies last step's query results |
-| `mythic_combat::missiles` | `launch`, `advance` for the `Missile` records (`World.missiles`, defined in `mythic_world`) |
+| `mythic_combat::missiles` | `launch`, `advance`, `detonate` for the `Missile` records (`World.missiles`, defined in `mythic_world`): arcs, fuses, blasts ([hazards](hazards.md)) |
+| `mythic_combat::zones` | Hazard zones (`World.zones`): `place`, `dispatch_aimed`, `update` ([hazards](hazards.md)) |
 | `mythic_combat::damage` | `apply_damage`, `can_harm` |
 | `mythic_combat::life` | `kill`, `update` (corpse and respawn timers), `respawn` |
 | `mythic_combat::services` | `PhysicsQuery` / `PhysicsResult` / `Purpose` |
@@ -26,7 +27,7 @@ Unreal inspiration (organization only): `Simulation/Combat` (`AttackEffect`, `Pr
 | `Character.last_used_category` | What the player wields; see [action categories](action-categories.md) |
 | `Body.corpse: Option<f64>` | Seconds until the corpse is removed; `None` while alive |
 | `Player.spawn: Option<Pose>` | Respawn pose (`mythic_characters::lifecycle::set_player_spawn`); the host sets it at bootstrap |
-| `World.missiles: Vec<Missile>` | `{ id: MissileId, owner, owner_body, position, velocity, damages, remaining_range }` (`damages`: typed parts, [damage types](damage-types.md)) |
+| `World.missiles: Vec<Missile>` | `{ id: MissileId, owner, owner_body, position, velocity, damages, remaining_range, gravity, fuse_remaining, blast, resting }` (`damages`: typed parts, [damage types](damage-types.md); the rest: [hazards](hazards.md#area-missiles-blast-parameters-on-missile)) |
 
 `CoreStats` gains `health` (must be a resource). Resistances are data: each damage type names its resisting attributes ([damage types](damage-types.md)).
 
@@ -49,6 +50,8 @@ Missiles are points: there is no radius. The presentation sphere is cosmetic.
 At the start of each step, `attacks::resolve` matches the stored results to last step's pending purposes:
 
 - **Missile segment**: the first result removes the missile, pushes `MissileImpact { point }`, and damages the hit body's character if it is a living body. A world hit does no damage. No result: the missile flies on.
+- **Blast missile segment**: a body hit detonates at the hit; a world hit rests the missile there while its fuse lasts, else detonates ([hazards](hazards.md)).
+- **Aimed zone** (`Purpose::PlaceZone`): the zone is placed at the first hit, or at the ray's end with no result.
 - **Raycast effect** (`Purpose::Raycast`): the first result, if it is a living body, receives the used recipient effect when it meets the effect's conditions, and pushes `Affected` ([recipients](accessories.md#recipients-and-conditions)). It does no damage. A world hit, or no result, does nothing.
 - **Melee**: every distinct living body hit is damaged once; with a sector, only bodies whose capsule circle (`BODY_RADIUS` 0.35 m around the body's current XY) reaches into the wedge (`Sector::reaches`).
 - **Wounds**: an attack hit that deals damage (`DamageOutcome::Dealt`) also pushes `Wounded { target, point, direction }` after its `Damaged` (and any `Died`), for the blood effect. Missile: the impact point, along the missile's velocity. Melee: the torso surface facing the attacker (`TORSO_HEIGHT` up, `BODY_RADIUS` toward the attacker), travelling horizontally from the attacker's body to the target (the target's back-to-front facing if the attacker has no body). Damage that is not an attack hit (`queue_damage` / debug, and future minor sources) emits only `Damaged`: wounds are opt-in per damage path, not implied by `apply_damage`.
@@ -93,10 +96,10 @@ While dead or a corpse:
 1. clear events; `attacks::resolve` (last step's results); queued debug damage
 2. apply body reports
 3. `life::update`
-4. `accessories::update_all`
+4. `accessories::update_all_due`, then due periodic damage (`damage::apply_due`), then `zones::update` ([hazards](hazards.md))
 5. player category activations (dispatching attacks)
 6. AI (`update_ai`; thinks may emit `ActionRequest`s), then AI activations
-7. `missiles::advance`
+7. `missiles::advance` (gravity, fuses, resting, range-spent detonations)
 8. intents and locomotion → commands
 9. store this step's queries and pending purposes
 

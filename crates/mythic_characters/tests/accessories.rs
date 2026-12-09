@@ -618,3 +618,60 @@ fn a_status_ends_on_another_use_and_pauses_its_cooldown_while_it_lasts() {
 	assert!(update_all(&mut world, &defs, 1.0).is_empty());
 	assert_eq!(cooldown(&world), 3.0);
 }
+
+// ---- Periodic damage (docs/features/hazards.md) ----
+
+fn burning_defs() -> Definitions {
+	custom(
+		r#"{"accessories": [
+		{"id": "burning", "on_duplicate": "stack", "effects": [{"trigger": "tick", "kind": "damage",
+			"damages": [{"type": "physical", "amount": 4}], "interval": 1}]}
+	]}"#,
+	)
+}
+
+/// The first character's periodic damage due after `dt`.
+fn due_after(world: &mut World, defs: &Definitions, dt: f64) -> Vec<DueDamage> {
+	let World { characters, ids, .. } = world;
+	let mut due = Vec::new();
+	update_character_due(&mut characters[0], defs, &mut ids.next_accessory, dt, &mut due).unwrap();
+	due
+}
+
+#[test]
+fn periodic_damage_comes_due_each_interval_per_instance() {
+	let defs = burning_defs();
+	let mut world = World::default();
+	let id = create_character(&mut world, &defs, "c").unwrap();
+	let burning = mythic_definitions::accessories::accessory_index(&defs.accessories, "burning").unwrap();
+	{
+		let World { characters, ids, .. } = &mut world;
+		add_sourced(&mut characters[0], &defs, &mut ids.next_accessory, burning, None, Some(CharacterId(42))).unwrap();
+	}
+	assert_eq!(due_after(&mut world, &defs, 0.6).len(), 0, "the first hit is one interval away");
+	assert_eq!(due_after(&mut world, &defs, 0.6).len(), 1);
+	assert_eq!(due_after(&mut world, &defs, 0.6).len(), 0, "the remainder carries over: next at 2.0");
+	assert_eq!(due_after(&mut world, &defs, 0.3).len(), 1);
+	// A second instance keeps its own timer; each is credited to whoever applied it.
+	add_accessory(&mut world, &defs, id, "burning", None).unwrap();
+	let due = due_after(&mut world, &defs, 1.0);
+	let mut sources: Vec<Option<CharacterId>> = due.iter().map(|d| d.source).collect();
+	sources.sort();
+	assert_eq!(sources, vec![None, Some(CharacterId(42))]);
+	assert_eq!(due[0].character, id);
+	// The dead take none.
+	world.characters[0].life = mythic_world::Life::Dead { respawn_in: None };
+	assert!(due_after(&mut world, &defs, 5.0).is_empty());
+}
+
+#[test]
+fn an_extended_status_takes_its_newest_source() {
+	let defs = custom(r#"{"accessories": [{"id": "mark"}]}"#);
+	let mut world = World::default();
+	create_character(&mut world, &defs, "c").unwrap();
+	let World { characters, ids, .. } = &mut world;
+	add_sourced(&mut characters[0], &defs, &mut ids.next_accessory, 0, Some(1.0), Some(CharacterId(7))).unwrap();
+	add_sourced(&mut characters[0], &defs, &mut ids.next_accessory, 0, Some(1.0), Some(CharacterId(9))).unwrap();
+	assert_eq!(characters[0].accessories.len(), 1);
+	assert_eq!(characters[0].accessories[0].source, Some(CharacterId(9)));
+}

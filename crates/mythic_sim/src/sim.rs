@@ -4,7 +4,7 @@
 //! queries and events out.
 
 use mythic_accessories::{self as accessories, Action, UseOutcome};
-use mythic_definitions::accessories::{EffectKind, Recipient};
+use mythic_definitions::accessories::{EffectKind, Recipient, ZonePlace};
 use mythic_definitions::damage_types::DamageParts;
 use mythic_ai::{ActionRequest, AttackOption};
 use mythic_combat::{self as combat, attacks, life};
@@ -271,7 +271,11 @@ impl Sim {
 		let dt = f64::from(input.dt);
 		if let Some(definitions) = self.definitions.as_ref() {
 			summary.errors.extend(life::update(&mut self.world, definitions, dt, &mut self.events));
-			summary.errors.extend(accessories::update_all(&mut self.world, definitions, dt));
+			let (errors, due) = accessories::update_all_due(&mut self.world, definitions, dt);
+			summary.errors.extend(errors);
+			// Periodic damage (burning…), then hazard zones re-applying their statuses.
+			summary.errors.extend(combat::damage::apply_due(&mut self.world, definitions, &due, &mut self.events));
+			summary.errors.extend(combat::zones::update(&mut self.world, definitions, dt));
 			let mut out = ActivationOut {
 				summary: &mut summary,
 				queries: &mut queries,
@@ -291,7 +295,16 @@ impl Sim {
 			};
 			apply_ai_actions(&mut self.world, definitions, &actions, &mut out);
 		}
-		combat::missiles::advance(&mut self.world, input.dt, &mut queries, &mut pending);
+		if let Some(definitions) = self.definitions.as_ref() {
+			summary.errors.extend(combat::missiles::advance(
+				&mut self.world,
+				definitions,
+				input.dt,
+				&mut queries,
+				&mut pending,
+				&mut self.events,
+			));
+		}
 		build_commands(
 			&self.world,
 			self.definitions.as_ref(),
@@ -336,6 +349,11 @@ impl Sim {
 
 	/// HUD state for `player`'s character. `None` for an unknown player or before
 	/// definitions load; a player without a character gets the default view.
+	/// Hazard zones in the world (see `mythic_combat::zones`).
+	pub fn zones(&self) -> &[mythic_world::Zone] {
+		&self.world.zones
+	}
+
 	/// Is `character` hidden from enemies (a held `hidden` status)? False before definitions
 	/// load or for an unknown character.
 	pub fn is_hidden(&self, character: CharacterId) -> bool {
@@ -653,7 +671,39 @@ fn activate(
 		Some((point, _)) => combat::aim_at(&body.pose, point),
 		None => Some(combat::look_aim(&body.pose)),
 	};
+	let feet = Vector3::new(body.pose.x, body.pose.y, body.pose.z);
 	let body = body.id;
+	if let EffectKind::Zone { place, .. } = kind {
+		let order = combat::zones::ZoneOrder {
+			owner: character,
+			accessory: definition,
+			effect,
+		};
+		let placed = match place {
+			ZonePlace::Holder => combat::zones::place(world, definitions, order, feet).map(|_| ()),
+			// The AI's chosen target's feet; without one, nothing is placed (cost spent).
+			ZonePlace::Target => match target
+				.and_then(|(_, chosen)| world.character(chosen))
+				.and_then(|c| c.body)
+				.and_then(|b| world.body(b))
+			{
+				Some(target_body) => {
+					let at = Vector3::new(target_body.pose.x, target_body.pose.y, target_body.pose.z);
+					combat::zones::place(world, definitions, order, at).map(|_| ())
+				}
+				None => Ok(()),
+			},
+			ZonePlace::Aim { range } => {
+				let Some(aim) = aim else { return };
+				combat::zones::dispatch_aimed(world, order, Some(body), range, aim, out.queries, out.pending);
+				Ok(())
+			}
+		};
+		if let Err(e) = placed {
+			out.summary.errors.push((character, e));
+		}
+		return;
+	}
 	let applied = match recipient {
 		Recipient::Holder => {
 			let Some(aim) = aim else { return };

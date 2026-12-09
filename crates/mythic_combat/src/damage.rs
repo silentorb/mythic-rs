@@ -33,6 +33,23 @@ pub fn can_harm(world: &World, definitions: &Definitions, source: Option<Charact
 	relationship(&definitions.factions, a.faction, b.faction) != Relationship::Ally
 }
 
+/// Deal periodic damage that came due (`mythic_accessories::update_all_due`), each through
+/// `apply_damage` credited to the status's source; no wound. Returns failures (bugs).
+pub fn apply_due(
+	world: &mut World,
+	definitions: &Definitions,
+	due: &[mythic_accessories::DueDamage],
+	events: &mut Vec<SimEvent>,
+) -> Vec<(CharacterId, SimError)> {
+	due.iter()
+		.filter_map(|d| {
+			apply_damage(world, definitions, d.character, &d.damages, d.source, events)
+				.err()
+				.map(|e| (d.character, e))
+		})
+		.collect()
+}
+
 /// What one part deals to a character with `stats` before clamping: its amount times
 /// `Π (1 − min(r, 100) / 100)` over its type's resisting attributes (a negative `r` is a
 /// vulnerability; 100 or more is immunity). Untyped parts are not resisted. Never negative.

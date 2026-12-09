@@ -52,6 +52,11 @@ pub enum Purpose {
 	},
 	/// A raycast recipient effect: the first living character hit receives it.
 	Raycast(crate::effects::UsedEffect),
+	/// An aimed zone: placed at the first hit, or at `end` on a miss.
+	PlaceZone {
+		order: crate::zones::ZoneOrder,
+		end: Vector3,
+	},
 }
 
 /// A horizontal (XY) wedge: from `origin` within `half_angle` (radians) of the unit

@@ -35,8 +35,10 @@ All numbers are `f64`. Tick effects apply `rate × dt` directly, with **no accum
 | `modify_resource` | `resource`, `amount` | `addition`, `removal`, `primary`, `secondary` |
 | `add_accessory` | `accessory`, `duration` (seconds, > 0; omit for permanent) | `addition`, `removal`, `primary`, `secondary` |
 | `melee` | `damages` (1–4 typed parts `{type, amount > 0}`, [damage types](damage-types.md)), `range` (m, > 0), optional `arc` (degrees, (0, 360]: a horizontal slash) | `primary`, `secondary` |
-| `missile` | `damages` (as for `melee`), `speed` (m/s, > 0), `range` (m, > 0) | `primary`, `secondary` |
+| `missile` | `damages` (as for `melee`), `speed` (m/s, > 0), `range` (m, > 0); optional `pitch`, `gravity`, `blast_radius`, `fuse`, `falloff` ([hazards](hazards.md)) | `primary`, `secondary` |
 | `hidden` | — (optional `conditions`, tested on the holder) | `passive`: hides the holder from enemies' AI ([statuses](statuses.md)) |
+| `damage` | `damages`, `interval` (s, > 0) | `tick`: periodic damage through the damage pipeline, credited to the accessory's source ([hazards](hazards.md)) |
+| `zone` | `radius`, `duration`, `status` (accessory), `refresh`, `place` (`self`/`aim` + `range`/`target`); optional `conditions` | `primary`, `secondary`: places a hazard zone ([hazards](hazards.md)) |
 
 `cost` (`[{resource, amount ≥ 0}]`) and `cooldown` (seconds ≥ 0) are only allowed on `primary`/`secondary` effects. `skills` (optional) names skills whose holder's levels scale the effect's damage, `modify_resource` amount or timed `add_accessory` duration when it applies, on activation and on addition/removal ([skills](skills.md)). It isn't allowed on kinds with nothing to scale. Self kinds always apply to the holder. The attack kinds `melee` and `missile` act on the world: the accessory runtime only checks, pays and starts the cooldown, and the sim dispatches them ([combat](combat.md#attacks)). `EffectKind::attack_range()` gives their reach (AI weapon choice).
 
@@ -184,7 +186,7 @@ Who an effect reaches, and who it may reach. This is a "best of" Marloth Unreal'
 
 ## Not yet
 
-- `projectile` and `inFront` recipients (area missiles, summon placement), homing missiles.
+- `inFront` placement (summons), homing missiles, bouncing missiles.
 - Condition kinds beyond `relationship` and `tags` (e.g. Unreal's `UIsMovingCondition`).
 - `population` triggers, montages/animation-timed hits, third-person attachment visuals, and AI using non-attack abilities (such as dash).
 

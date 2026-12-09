@@ -46,7 +46,7 @@ pub fn apply_to(
 	}
 	let World { characters, ids, .. } = world;
 	let recipient = characters.iter_mut().find(|c| c.id == target).ok_or(SimError::UnknownCharacter)?;
-	apply_effect_kind(recipient, definitions, &mut ids.next_accessory, used.kind)?;
+	apply_effect_kind(recipient, definitions, &mut ids.next_accessory, used.kind, Some(used.source))?;
 	events.push(SimEvent::Affected {
 		source: used.source,
 		target,

@@ -164,10 +164,22 @@ pub fn scale_kind(kind: EffectKind, multiplier: f64) -> EffectKind {
 			range,
 			arc,
 		},
-		EffectKind::Missile { damages, speed, range } => EffectKind::Missile {
+		EffectKind::Missile {
+			damages,
+			speed,
+			range,
+			pitch,
+			gravity,
+			fuse,
+			blast,
+		} => EffectKind::Missile {
 			damages: damages.scaled(multiplier),
 			speed,
 			range,
+			pitch,
+			gravity,
+			fuse,
+			blast,
 		},
 		EffectKind::ModifyResource { resource, amount } => EffectKind::ModifyResource {
 			resource,
@@ -214,10 +226,22 @@ fn scaled(effect: &EffectDefinition, stats: &StatBlock, definitions: &Definition
 			range,
 			arc,
 		},
-		EffectKind::Missile { damages, speed, range } => EffectKind::Missile {
+		EffectKind::Missile {
+			damages,
+			speed,
+			range,
+			pitch,
+			gravity,
+			fuse,
+			blast,
+		} => EffectKind::Missile {
 			damages: amplify(damages)?,
 			speed,
 			range,
+			pitch,
+			gravity,
+			fuse,
+			blast,
 		},
 		other => other,
 	})
@@ -283,14 +307,17 @@ pub fn conditions_met(
 	})
 }
 
-/// Apply an already skill-scaled one-shot kind to `character` (any recipient).
+/// Apply an already skill-scaled one-shot kind to `character` (any recipient). An
+/// accessory it adds records `source` (the user, when not the recipient itself).
 pub fn apply_effect_kind(
 	character: &mut Character,
 	definitions: &Definitions,
 	next_id: &mut u32,
 	kind: EffectKind,
+	source: Option<CharacterId>,
 ) -> Result<(), SimError> {
-	apply_instant(character, definitions, next_id, kind)
+	let source = source.filter(|&s| s != character.id);
+	apply_instant_from(character, definitions, next_id, kind, source)
 }
 
 /// Apply a one-shot effect kind (addition, removal or activation; already skill-scaled) to
@@ -301,19 +328,31 @@ fn apply_instant(
 	next_id: &mut u32,
 	kind: EffectKind,
 ) -> Result<(), SimError> {
+	apply_instant_from(character, definitions, next_id, kind, None)
+}
+
+fn apply_instant_from(
+	character: &mut Character,
+	definitions: &Definitions,
+	next_id: &mut u32,
+	kind: EffectKind,
+	source: Option<CharacterId>,
+) -> Result<(), SimError> {
 	match kind {
 		EffectKind::ModifyResource { resource, amount } => {
 			mythic_resourceful::modify_resource(&mut character.stats, &definitions.stats, resource, amount)?;
 		}
 		EffectKind::AddAccessory { accessory, duration } => {
 			if duration.is_none_or(|d| d > 0.0) {
-				add_to_character(character, definitions, next_id, accessory, duration)?;
+				add_sourced(character, definitions, next_id, accessory, duration, source)?;
 			}
 		}
 		// Attacks act on the world; the sim dispatches them after a successful use.
 		EffectKind::Melee { .. } | EffectKind::Missile { .. } => {}
 		// Passive and tick kinds never reach here (validated at load).
-		EffectKind::Modifier { .. } | EffectKind::ResourceRate { .. } | EffectKind::Hidden => {}
+		EffectKind::Modifier { .. } | EffectKind::ResourceRate { .. } | EffectKind::Hidden | EffectKind::Damage { .. } => {}
+		// Zones act on the world; the sim places them after a successful use.
+		EffectKind::Zone { .. } => {}
 	}
 	Ok(())
 }
@@ -338,13 +377,26 @@ fn applies_to_holder(effect: &EffectDefinition, holder: &Character, definitions:
 	effect.recipient == Recipient::Holder && conditions_met(holder, holder, definitions, &effect.conditions)
 }
 
-/// Add accessory definition `definition` (index) to `character`.
+/// Add accessory definition `definition` (index) to `character` (self-applied: no source).
 pub fn add_to_character(
 	character: &mut Character,
 	definitions: &Definitions,
 	next_id: &mut u32,
 	definition: usize,
 	duration: Option<f64>,
+) -> Result<AddOutcome, SimError> {
+	add_sourced(character, definitions, next_id, definition, duration, None)
+}
+
+/// `add_to_character` recording `source` (who applied it; periodic damage is credited to
+/// it). An `extend` duplicate takes the newer source.
+pub fn add_sourced(
+	character: &mut Character,
+	definitions: &Definitions,
+	next_id: &mut u32,
+	definition: usize,
+	duration: Option<f64>,
+	source: Option<CharacterId>,
 ) -> Result<AddOutcome, SimError> {
 	let def = definitions
 		.accessories
@@ -361,6 +413,7 @@ pub fn add_to_character(
 				(Some(a), Some(b)) => Some(a.max(b)),
 				_ => None,
 			};
+			existing.source = source;
 			return Ok(AddOutcome::Extended(existing.id));
 		}
 	}
@@ -369,7 +422,16 @@ pub fn add_to_character(
 		id,
 		definition,
 		remaining: duration,
-		cooldowns: vec![0.0; def.effects.len()],
+		// A periodic `damage` effect's slot is its timer: the first hit is one interval away.
+		cooldowns: def
+			.effects
+			.iter()
+			.map(|e| match (e.trigger, e.kind) {
+				(Trigger::Tick, EffectKind::Damage { interval, .. }) => interval,
+				_ => 0.0,
+			})
+			.collect(),
+		source,
 	});
 	refresh(character, definitions)?;
 	for kind in effects_with(character, definitions, definition, Trigger::Addition)? {
@@ -406,10 +468,35 @@ pub fn update_character(
 	next_id: &mut u32,
 	dt: f64,
 ) -> Result<(), SimError> {
+	let mut due = Vec::new();
+	update_character_due(character, definitions, next_id, dt, &mut due)
+}
+
+/// Periodic damage that came due this step (a tick `damage` effect's interval elapsed):
+/// the sim deals it through the damage pipeline, credited to `source`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DueDamage {
+	pub character: CharacterId,
+	pub source: Option<CharacterId>,
+	pub damages: mythic_definitions::damage_types::DamageParts,
+}
+
+/// `update_character`, also collecting periodic damage due into `due`. A tick `damage`
+/// effect's timer counts down while its holder lives; each time it passes 0 one hit is due
+/// and the timer is reset by adding its interval (the remainder carries over).
+pub fn update_character_due(
+	character: &mut Character,
+	definitions: &Definitions,
+	next_id: &mut u32,
+	dt: f64,
+	due: &mut Vec<DueDamage>,
+) -> Result<(), SimError> {
 	if !(dt.is_finite() && dt >= 0.0) {
 		return Err(SimError::InvalidDuration);
 	}
 	let mut expired = Vec::new();
+	let alive = character.life.is_alive();
+	let holder = character.id;
 	let Character { accessories, tags, .. } = character;
 	for accessory in accessories.iter_mut() {
 		if let Some(remaining) = accessory.remaining.as_mut() {
@@ -420,6 +507,22 @@ pub fn update_character(
 		}
 		let effects = &definitions.accessories[accessory.definition].effects;
 		for (cooldown, effect) in accessory.cooldowns.iter_mut().zip(effects) {
+			if let (Trigger::Tick, EffectKind::Damage { damages, interval }) = (effect.trigger, effect.kind) {
+				// The dead take no periodic damage, and their timers wait.
+				if !alive {
+					continue;
+				}
+				*cooldown -= dt;
+				while *cooldown <= 0.0 {
+					due.push(DueDamage {
+						character: holder,
+						source: accessory.source,
+						damages,
+					});
+					*cooldown += interval;
+				}
+				continue;
+			}
 			// Paused while the holder has a tag the effect waits on (e.g. its own status).
 			if effect.cooldown_paused_by.iter().any(|&t| tags.has(t)) {
 				continue;
@@ -681,13 +784,24 @@ pub fn use_held_accessory_result(
 
 /// Update every character (with or without a body). Returns per-character failures.
 pub fn update_all(world: &mut World, definitions: &Definitions, dt: f64) -> Vec<(CharacterId, SimError)> {
+	update_all_due(world, definitions, dt).0
+}
+
+/// `update_all`, also returning the periodic damage that came due (the sim deals it).
+pub fn update_all_due(
+	world: &mut World,
+	definitions: &Definitions,
+	dt: f64,
+) -> (Vec<(CharacterId, SimError)>, Vec<DueDamage>) {
 	let World { characters, ids, .. } = world;
-	characters
+	let mut due = Vec::new();
+	let errors = characters
 		.iter_mut()
 		.filter_map(|c| {
-			update_character(c, definitions, &mut ids.next_accessory, dt)
+			update_character_due(c, definitions, &mut ids.next_accessory, dt, &mut due)
 				.err()
 				.map(|e| (c.id, e))
 		})
-		.collect()
+		.collect();
+	(errors, due)
 }

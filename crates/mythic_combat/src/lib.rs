@@ -12,6 +12,7 @@ pub mod effects;
 pub mod life;
 pub mod missiles;
 pub mod services;
+pub mod zones;
 
 
 use mythic_math::Vector3;

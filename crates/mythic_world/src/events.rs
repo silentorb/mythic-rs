@@ -53,6 +53,12 @@ pub enum SimEvent {
 		target: CharacterId,
 		accessory: usize,
 	},
+	/// A blast missile detonated at `point` (radius `radius` m), owned by `source`.
+	Exploded {
+		source: CharacterId,
+		point: Vector3,
+		radius: f32,
+	},
 	/// A missile hit something at `point` and is gone.
 	MissileImpact { point: Vector3 },
 	/// An attack (melee or missile) hit `target` at `point` and dealt damage: a wound worth

@@ -816,6 +816,68 @@ mod tests {
 	}
 
 	#[test]
+	fn periodic_damage_zones_and_area_missiles_parse() {
+		use accessories::{accessory_index, Blast, EffectKind, ZonePlace};
+		let defs = load_with_accessories(
+			MIN_STATS,
+			r#"{"accessories": [
+				{"id": "burning", "tags": ["burning"], "effects": [{"trigger": "tick", "kind": "damage",
+					"damages": [{"type": "fire", "amount": 4}], "interval": 1}]},
+				{"id": "ring", "effects": [
+					{"trigger": "primary", "kind": "zone", "radius": 3, "duration": 4, "status": "burning", "refresh": 0.5,
+					 "place": "aim", "range": 15, "conditions": [{"kind": "relationship", "is": ["enemy"]}]},
+					{"trigger": "secondary", "kind": "zone", "radius": 2, "duration": 1, "status": "burning", "refresh": 0.5}
+				]},
+				{"id": "grenade", "effects": [{"trigger": "primary", "kind": "missile", "damages": [{"type": "fire", "amount": 30}],
+					"speed": 30, "range": 40, "pitch": 36, "gravity": 98, "fuse": 1.5, "blast_radius": 5, "falloff": 0.8}]}
+			]}"#,
+			r#"{"characters": []}"#,
+		)
+		.unwrap();
+		let get = |id: &str| &defs.accessories[accessory_index(&defs.accessories, id).unwrap()];
+		let burning = accessory_index(&defs.accessories, "burning").unwrap();
+		assert!(matches!(get("burning").effects[0].kind, EffectKind::Damage { interval, .. } if interval == 1.0));
+		let EffectKind::Zone { radius, duration, status, refresh, place } = get("ring").effects[0].kind else {
+			panic!("expected a zone");
+		};
+		assert_eq!((radius, duration, status, refresh, place), (3.0, 4.0, burning, 0.5, ZonePlace::Aim { range: 15.0 }));
+		assert_eq!(get("ring").effects[0].conditions.len(), 1);
+		assert!(matches!(get("ring").effects[1].kind, EffectKind::Zone { place: ZonePlace::Holder, .. }));
+		let EffectKind::Missile { pitch, gravity, fuse, blast, .. } = get("grenade").effects[0].kind else {
+			panic!("expected a missile");
+		};
+		assert!((pitch - 36f32.to_radians()).abs() < 1e-6);
+		assert_eq!((gravity, fuse, blast), (98.0, Some(1.5), Some(Blast { radius: 5.0, falloff: 0.8 })));
+	}
+
+	#[test]
+	fn invalid_hazard_data_fails_with_context() {
+		let chars = r#"{"characters": []}"#;
+		let one = |effect: &str| {
+			err_message(load_with_accessories(
+				MIN_STATS,
+				&format!(r#"{{"accessories": [{{"id": "s"}}, {{"id": "a", "effects": [{effect}]}}]}}"#),
+				chars,
+			))
+		};
+		let fire = r#""damages": [{"type": "fire", "amount": 4}]"#;
+		assert!(one(&format!(r#"{{"trigger": "tick", "kind": "damage", {fire}, "interval": 0}}"#)).contains("'interval' must be positive"));
+		assert!(one(&format!(r#"{{"trigger": "tick", "kind": "damage", {fire}}}"#)).contains("missing 'interval'"));
+		assert!(one(&format!(r#"{{"trigger": "primary", "kind": "damage", {fire}, "interval": 1}}"#)).contains("cannot use trigger 'primary'"));
+		let zone = r#""kind": "zone", "radius": 3, "duration": 4, "refresh": 0.5"#;
+		assert!(one(&format!(r#"{{"trigger": "tick", {zone}, "status": "s"}}"#)).contains("cannot use trigger 'tick'"));
+		assert!(one(&format!(r#"{{"trigger": "primary", {zone}, "status": "nope"}}"#)).contains("unknown accessory 'nope'"));
+		assert!(one(&format!(r#"{{"trigger": "primary", {zone}, "status": "s", "place": "sky"}}"#)).contains("unknown place 'sky'"));
+		assert!(one(&format!(r#"{{"trigger": "primary", {zone}, "status": "s", "place": "aim"}}"#)).contains("missing 'range'"));
+		assert!(one(&format!(r#"{{"trigger": "primary", {zone}, "status": "s", "range": 3}}"#)).contains("'range' only applies to place 'aim'"));
+		let missile = r#""kind": "missile", "damages": [{"type": "fire", "amount": 4}], "speed": 10, "range": 10"#;
+		assert!(one(&format!(r#"{{"trigger": "primary", {missile}, "fuse": 1}}"#)).contains("need a 'blast_radius'"));
+		assert!(one(&format!(r#"{{"trigger": "primary", {missile}, "blast_radius": 2, "falloff": 1.5}}"#)).contains("'falloff' must be in [0, 1]"));
+		assert!(one(&format!(r#"{{"trigger": "primary", {missile}, "pitch": 120}}"#)).contains("'pitch' must be in [-90, 90]"));
+		assert!(one(&format!(r#"{{"trigger": "primary", {missile}, "gravity": -1}}"#)).contains("'gravity' must not be negative"));
+	}
+
+	#[test]
 	fn accessory_categories_are_validated() {
 		let chars = r#"{"characters": []}"#;
 		let weapon = r#""effects": [{"trigger": "primary", "kind": "melee", "damages": [{"type": "physical", "amount": 1}], "range": 1}]"#;

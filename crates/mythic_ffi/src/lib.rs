@@ -41,6 +41,7 @@ thread_local! {
     static RESULT_SCRATCH: RefCell<Vec<PhysicsResult>> = const { RefCell::new(Vec::new()) };
     static EVENT_BUF: RefCell<Vec<MythicEvent>> = const { RefCell::new(Vec::new()) };
     static MISSILE_BUF: RefCell<Vec<MythicMissileView>> = const { RefCell::new(Vec::new()) };
+    static ZONE_BUF: RefCell<Vec<MythicZoneView>> = const { RefCell::new(Vec::new()) };
     static SNAPSHOT_BUF: RefCell<Vec<MythicSnapshotEntity>> = const { RefCell::new(Vec::new()) };
     static COMMAND_BUF: RefCell<Vec<MythicBodyCommand>> = const { RefCell::new(Vec::new()) };
     static INPUT_SCRATCH: RefCell<Vec<PlayerInput>> = const { RefCell::new(Vec::new()) };
@@ -440,6 +441,7 @@ pub const MYTHIC_EVENT_ACTIVATED: u32 = 5;
 pub const MYTHIC_EVENT_MISSILE_IMPACT: u32 = 6;
 pub const MYTHIC_EVENT_WOUNDED: u32 = 7;
 pub const MYTHIC_EVENT_AFFECTED: u32 = 8;
+pub const MYTHIC_EVENT_EXPLODED: u32 = 9;
 
 /// `detail` of a DAMAGED event for untyped damage (debug, environment).
 pub const MYTHIC_DAMAGE_UNTYPED: u32 = u32::MAX;
@@ -499,6 +501,14 @@ impl From<&SimEvent> for MythicEvent {
                 out.other_id = source.map_or(0, |s| s.0);
                 out.detail = damage_type.map_or(MYTHIC_DAMAGE_UNTYPED, |t| u32::from(t.0));
                 out.amount = amount as f32;
+            }
+            SimEvent::Exploded { source, point, radius } => {
+                out.kind = MYTHIC_EVENT_EXPLODED;
+                out.other_id = source.0;
+                out.amount = radius;
+                out.pose.x = point.x;
+                out.pose.y = point.y;
+                out.pose.z = point.z;
             }
             SimEvent::Affected {
                 source,
@@ -613,6 +623,49 @@ pub struct MythicMissileView {
     pub vel_x: f32,
     pub vel_y: f32,
     pub vel_z: f32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct MythicZoneView {
+    pub zone_id: u32,
+    /// The character whose effect placed it.
+    pub owner_id: u32,
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub radius: f32,
+    /// Seconds left.
+    pub remaining: f32,
+}
+
+/// Hazard zones in the world; valid until the next call on this thread.
+#[no_mangle]
+pub unsafe extern "C" fn mythic_sim_zones(
+    sim: *const MythicSim,
+    out_zones: *mut *const MythicZoneView,
+    out_count: *mut usize,
+) -> c_int {
+    clear_last_error();
+    if sim.is_null() || out_zones.is_null() || out_count.is_null() {
+        return invalid("null zones argument");
+    }
+    ZONE_BUF.with(|buf| {
+        let mut b = buf.borrow_mut();
+        b.clear();
+        b.extend((*sim).inner.zones().iter().map(|z| MythicZoneView {
+            zone_id: z.id.0,
+            owner_id: z.owner.0,
+            x: z.position.x,
+            y: z.position.y,
+            z: z.position.z,
+            radius: z.radius,
+            remaining: z.remaining as f32,
+        }));
+        *out_zones = b.as_ptr();
+        *out_count = b.len();
+    });
+    STATUS_OK
 }
 
 /// Missiles in flight; valid until the next call on this thread.
@@ -1268,6 +1321,18 @@ mod tests {
             amount: 1.0,
         });
         assert_eq!((untyped.other_id, untyped.detail), (0, MYTHIC_DAMAGE_UNTYPED));
+    }
+
+    #[test]
+    fn exploded_event_carries_source_point_and_radius() {
+        let event = MythicEvent::from(&SimEvent::Exploded {
+            source: CharacterId(4),
+            point: Vector3::new(1.0, 2.0, 3.0),
+            radius: 5.0,
+        });
+        assert_eq!(event.kind, MYTHIC_EVENT_EXPLODED);
+        assert_eq!((event.other_id, event.amount), (4, 5.0));
+        assert_eq!((event.pose.x, event.pose.y, event.pose.z), (1.0, 2.0, 3.0));
     }
 
     #[test]

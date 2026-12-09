@@ -2,7 +2,7 @@
 
 **A status is an accessory.** "Invisible", "burning" and "shielded" are ordinary (usually timed) accessories, added by `add_accessory` effects like any buff. Accessories are heavier than bare tags, but they scale to complex behaviour. A status's duration, stacking (`on_duplicate`), stat modifiers, addition and removal effects and skill-scaled length all come from the accessory system with no extra machinery.
 
-**Tags are what accessories grant while held.** They are a fast, shareable index of a character's statuses. An accessory definition's `tags` are tags its holder has **while holding it**. The accessory controls the tag's lifetime: when it is removed or expires, its tags go with it. Nothing else can set a tag.
+**Tags are what accessories grant while held.** They are a fast, shareable index of a character's statuses. An accessory definition's `tags` are tags its holder has **while holding it**. The accessory controls the tag's lifetime: when it is removed or expires, its tags go with it. Nothing else can set a tag. Each held status also records **who applied it** (`Accessory.source`), so its periodic damage is credited to them ([hazards](hazards.md)). [Zones](hazards.md#hazard-zones-the-zone-effect) keep re-applying a status to those inside.
 
 Related:
 - [accessories](accessories.md): effects, conditions, recipients
