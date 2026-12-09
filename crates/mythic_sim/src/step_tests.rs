@@ -930,6 +930,22 @@ fn backstab_doubles_the_attack_that_breaks_invisibility() {
 }
 
 #[test]
+fn debug_accessories_land_next_step_and_expire() {
+	let mut a = ninja_arena();
+	assert_eq!(
+		a.sim.debug_add_accessory(a.hero, "nonsense", None),
+		Err(mythic_world::error::SimError::UnknownAccessoryDefinition)
+	);
+	assert_eq!(a.sim.debug_add_accessory(CharacterId(999), "invisible", None), Err(mythic_world::error::SimError::UnknownCharacter));
+	a.sim.debug_add_accessory(a.hero, "invisible", Some(0.5)).unwrap();
+	assert!(!a.sim.player_view(a.player).unwrap().hidden, "queued until the next step");
+	a.step(None, false);
+	assert!(a.sim.player_view(a.player).unwrap().hidden);
+	a.run(0.6, false);
+	assert!(!a.sim.player_view(a.player).unwrap().hidden, "the duration ends it");
+}
+
+#[test]
 fn hidden_players_are_unseen_by_enemy_ai_until_the_status_ends() {
 	let attacking = |a: &Arena, ai: CharacterId| {
 		a.sim.world.controllers.iter().any(|c| {

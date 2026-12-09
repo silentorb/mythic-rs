@@ -110,6 +110,7 @@ While dead or a corpse:
 - `Sim::queries()`.
 - `Sim::player_view(player) -> Option<PlayerView>`: `{ character, health, health_max, stamina, stamina_max, alive, respawn_in, categories[8] { definition, cooldown fraction }, category_count, wielded (definition index), hidden }`. `Sim::is_hidden(character)` tells whether any character holds a [`hidden` status](statuses.md). The cooldown fraction is the largest `remaining / cooldown` over the category's active accessory's activated effects ([action categories](action-categories.md#views)).
 - `Sim::queue_damage(character, amount)`: sourceless, untyped damage at the next step start (automation and debug).
+- `Sim::debug_add_accessory(character, definition_id, duration)`: give a character an accessory (e.g. a [status](statuses.md) such as `hidden`) at the next step start, as an `add_accessory` effect would; unknown ids or characters fail at once. C ABI `mythic_sim_debug_add_accessory` (duration ≤ 0: until removed). Automation and debug.
 
 Through the C ABI (`include/mythic.h`), hosts present per definition:
 
@@ -132,6 +133,7 @@ Unit tests (`cargo test -p mythic_combat -p mythic_ai -p mythic_sim`; the whole-
   - missiles hit and kill, carrying the accessory that fired them to the missile view and the impact; walls stop them without damage; unanswered missiles expire at their range
   - unknown results are counted
   - a dead player idles and cannot act, then respawns at its spawn
+  - debug accessories land the next step and expire after their duration
   - `player_view` categories, wielded accessory and cooldowns
   - the wanderer closes in and claws; the spitter spits from afar and claws up close; AI ignores the dead
 - `mythic_combat::services`: `Sector::reaches` inside the angle, outside unless the radius reaches in, full circle

@@ -1021,6 +1021,29 @@ pub unsafe extern "C" fn mythic_sim_debug_damage(
     STATUS_OK
 }
 
+/// Give a character an accessory by definition id at the next step start (debug and
+/// automation), for `duration` seconds (≤ 0: until removed).
+#[no_mangle]
+pub unsafe extern "C" fn mythic_sim_debug_add_accessory(
+    sim: *mut MythicSim,
+    character_id: u32,
+    accessory_id: *const c_char,
+    duration: f32,
+) -> c_int {
+    clear_last_error();
+    if sim.is_null() || accessory_id.is_null() {
+        return invalid("sim or accessory id is null");
+    }
+    let Ok(id) = CStr::from_ptr(accessory_id).to_str() else {
+        return invalid("accessory id is not UTF-8");
+    };
+    if !duration.is_finite() {
+        return invalid("duration must be finite");
+    }
+    let duration = (duration > 0.0).then_some(f64::from(duration));
+    sim_status((*sim).inner.debug_add_accessory(CharacterId(character_id), id, duration))
+}
+
 /// Where a player's character respawns after dying.
 #[no_mangle]
 pub unsafe extern "C" fn mythic_sim_set_player_spawn(
@@ -1551,6 +1574,13 @@ mod tests {
                 },
             );
             assert_eq!((activated.kind, activated.other_id, activated.body_id), (MYTHIC_EVENT_ACTIVATED, 4, body));
+
+            // Debug accessories: known ids queue, unknown ones and null fail.
+            let haste = CString::new("haste").unwrap();
+            let nonsense = CString::new("nonsense").unwrap();
+            assert_eq!(mythic_sim_debug_add_accessory(sim, character, haste.as_ptr(), 1.0), STATUS_OK);
+            assert_ne!(mythic_sim_debug_add_accessory(sim, character, nonsense.as_ptr(), 0.0), STATUS_OK);
+            assert_ne!(mythic_sim_debug_add_accessory(sim, character, ptr::null(), 0.0), STATUS_OK);
             mythic_sim_destroy(sim);
         }
     }

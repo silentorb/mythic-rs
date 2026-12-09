@@ -169,6 +169,9 @@ pub struct Sim {
 	events: Vec<SimEvent>,
 	/// Sourceless damage to apply at the start of the next step (debug/automation).
 	queued_damage: Vec<(CharacterId, f64)>,
+	/// Accessories to add at the start of the next step (debug/automation): character,
+	/// definition id, duration.
+	queued_accessories: Vec<(CharacterId, String, Option<f64>)>,
 }
 
 impl Default for Sim {
@@ -186,6 +189,7 @@ impl Default for Sim {
 			results: Vec::new(),
 			events: Vec::new(),
 			queued_damage: Vec::new(),
+			queued_accessories: Vec::new(),
 		}
 	}
 }
@@ -279,6 +283,11 @@ impl Sim {
 					summary.errors.push((character, e));
 				}
 			}
+			for (character, id, duration) in self.queued_accessories.drain(..) {
+				if let Err(e) = accessories::add_accessory(&mut self.world, definitions, character, &id, duration) {
+					summary.errors.push((character, e));
+				}
+			}
 		}
 		summary.unknown_reports = apply_reports(&mut self.world, input.body_reports);
 		let dt = f64::from(input.dt);
@@ -345,6 +354,23 @@ impl Sim {
 	/// the start of the next step (debug and automation; events appear with that step).
 	pub fn queue_damage(&mut self, character: CharacterId, amount: f64) {
 		self.queued_damage.push((character, amount));
+	}
+
+	/// Give `character` an accessory of definition `definition_id` (for `duration` seconds,
+	/// or until removed) at the start of the next step, as an `add_accessory` effect would
+	/// (debug and automation, e.g. a status such as `hidden`). The definition must exist.
+	pub fn debug_add_accessory(
+		&mut self,
+		character: CharacterId,
+		definition_id: &str,
+		duration: Option<f64>,
+	) -> Result<(), SimError> {
+		let definitions = self.definitions.as_ref().ok_or(SimError::UnknownAccessoryDefinition)?;
+		mythic_definitions::accessories::accessory_index(&definitions.accessories, definition_id)
+			.ok_or(SimError::UnknownAccessoryDefinition)?;
+		self.world.character(character).ok_or(SimError::UnknownCharacter)?;
+		self.queued_accessories.push((character, definition_id.to_string(), duration));
+		Ok(())
 	}
 
 	/// Physics queries from the last step, for the host's physics services.

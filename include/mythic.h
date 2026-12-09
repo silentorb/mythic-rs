@@ -247,6 +247,9 @@ const char *mythic_sim_action_category_id(const MythicSim *sim, uint32_t index);
 const char *mythic_sim_damage_type_id(const MythicSim *sim, uint32_t index);
 /* Sourceless, untyped damage (no resistance applies), applied at the start of the next step (debug/automation). */
 MythicStatus mythic_sim_debug_damage(MythicSim *sim, uint32_t character_id, float amount);
+/* Debug/automation: give a character an accessory (e.g. a status) by definition id at the next
+ * step start, for duration seconds (<= 0: until removed). Unknown ids or characters fail. */
+MythicStatus mythic_sim_debug_add_accessory(MythicSim *sim, uint32_t character_id, const char *accessory_id, float duration);
 /* Where a player's character respawns after dying. */
 MythicStatus mythic_sim_set_player_spawn(MythicSim *sim, uint32_t player_id, const MythicPose *pose);
 
