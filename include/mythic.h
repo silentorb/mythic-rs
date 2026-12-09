@@ -112,15 +112,17 @@ typedef struct MythicPhysicsResult {
 #define MYTHIC_EVENT_DAMAGED 1u        /* character_id hurt by other_id (0 = none) for amount of damage type detail
                                           (one event per typed part of a blow; MYTHIC_DAMAGE_UNTYPED = untyped) */
 #define MYTHIC_EVENT_DIED 2u           /* character_id died; body_id is now a corpse; other_id = killer */
-#define MYTHIC_EVENT_BODY_SPAWNED 3u   /* sim created body_id for character_id at pose: spawn its node */
+#define MYTHIC_EVENT_BODY_SPAWNED 3u   /* sim created body_id for character_id at pose: spawn its node; detail = character definition index (mythic_sim_character_definition_id) */
 #define MYTHIC_EVENT_BODY_REMOVED 4u   /* sim removed body_id: free its node */
-#define MYTHIC_EVENT_ACTIVATED 5u      /* character_id used accessory other_id; detail = MYTHIC_ACTIVATION_* */
-#define MYTHIC_EVENT_MISSILE_IMPACT 6u /* a missile hit at pose.x/y/z */
+#define MYTHIC_EVENT_ACTIVATED 5u      /* character_id (body body_id, 0 if none) used an accessory of definition index other_id; detail = MYTHIC_ACTIVATION_* */
+#define MYTHIC_EVENT_MISSILE_IMPACT 6u /* a missile hit at pose.x/y/z; detail = its accessory definition index, MYTHIC_NO_DEFINITION if none */
 #define MYTHIC_EVENT_WOUNDED 7u        /* an attack hurt character_id at pose.x/y/z; the blow travelled along pose.yaw/pitch */
-#define MYTHIC_EVENT_EXPLODED 9u       /* other_id's blast missile detonated at pose.x/y/z, radius in amount */
+#define MYTHIC_EVENT_EXPLODED 9u       /* other_id's blast missile detonated at pose.x/y/z, radius in amount; detail = its accessory definition index, MYTHIC_NO_DEFINITION if none */
 #define MYTHIC_EVENT_AFFECTED 8u       /* a raycast/area effect of other_id's accessory (definition index in detail) applied to character_id */
 
 /* DAMAGED detail for untyped damage (debug, environment); otherwise a damage type index. */
+/* An event's detail when it has no definition (e.g. BODY_SPAWNED for an unknown character). */
+#define MYTHIC_NO_DEFINITION 0xFFFFFFFFu
 #define MYTHIC_DAMAGE_UNTYPED 0xFFFFFFFFu
 
 #define MYTHIC_ACTIVATION_OTHER 0u
@@ -139,6 +141,7 @@ typedef struct MythicEvent {
 
 typedef struct MythicMissileView {
 	uint32_t missile_id;
+	int32_t accessory_index; /* firing accessory definition (mythic_sim_accessory_definition_id), -1 = none */
 	float x, y, z;
 	float vel_x, vel_y, vel_z;
 } MythicMissileView;
@@ -147,6 +150,7 @@ typedef struct MythicMissileView {
 typedef struct MythicZoneView {
 	uint32_t zone_id;
 	uint32_t owner_id; /* the character whose effect placed it */
+	int32_t accessory_index; /* placing accessory definition (mythic_sim_accessory_definition_id) */
 	float x, y, z;
 	float radius;
 	float remaining; /* seconds left */
@@ -190,6 +194,7 @@ typedef struct MythicBodyView {
 	float health;
 	float health_max;
 	uint32_t hidden; /* hidden from enemies (a held "hidden" status) */
+	int32_t definition_index; /* character definition (mythic_sim_character_definition_id); -1 if unknown */
 } MythicBodyView;
 
 typedef struct MythicSim MythicSim;
@@ -229,10 +234,12 @@ MythicStatus mythic_sim_zones(const MythicSim *sim, const MythicZoneView **out_z
 MythicStatus mythic_sim_obstacles(const MythicSim *sim, const MythicObstacleView **out_obstacles, size_t *out_count);
 /* HUD state for a player's character. */
 MythicStatus mythic_sim_player_view(const MythicSim *sim, uint32_t player_id, MythicPlayerView *out_view);
-/* A body's character state (automation/debug). */
+/* A body's character state (presentation, automation). */
 MythicStatus mythic_sim_body_view(const MythicSim *sim, uint32_t body_id, MythicBodyView *out_view);
 /* Accessory definition id ("sword") for a view's definition index; NULL if out of range. */
 const char *mythic_sim_accessory_definition_id(const MythicSim *sim, int32_t index);
+/* Character definition id ("wanderer") for a body view's or BODY_SPAWNED's definition index; NULL if out of range. */
+const char *mythic_sim_character_definition_id(const MythicSim *sim, int32_t index);
 /* Action categories (the game's action buttons, in order); 0 / NULL before definitions load. */
 uint32_t mythic_sim_action_category_count(const MythicSim *sim);
 const char *mythic_sim_action_category_id(const MythicSim *sim, uint32_t index);

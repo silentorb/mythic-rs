@@ -49,7 +49,7 @@ Using it places a **zone** (`World.zones`, owned by the user) of `radius` m for 
 
 With the status's default `on_duplicate: extend`, standing in the zone keeps one instance topped up, and it lingers `refresh` s after leaving or after the zone ends. This is Unreal's `UAuraEffect` refresh applied to Kotlin's fire ring, and it fixes Kotlin's ring, which stacked a new permanent burning every frame. A zone can apply any status: a heal-over-time for allies, a slow, or cover.
 
-Hosts read zones through `Sim::zones()` / the C ABI's `mythic_sim_zones` (`MythicZoneView { zone_id, owner_id, x, y, z, radius, remaining }`).
+Hosts read zones through `Sim::zones()` / the C ABI's `mythic_sim_zones` (`MythicZoneView { zone_id, owner_id, accessory_index, x, y, z, radius, remaining }`; `accessory_index` is the placing accessory definition, for choosing how it looks).
 
 ## Area missiles: blast parameters on `missile`
 
@@ -69,7 +69,7 @@ Hosts read zones through `Sim::zones()` / the C ABI's `mythic_sim_zones` (`Mythi
 **When it detonates:** on hitting a living body, when its fuse runs out, or when its range is spent. With no fuse it detonates on any impact, level geometry included. Missiles without `blast_radius` behave exactly as before: one body, damage, wound.
 
 **The blast** (`missiles::detonate`):
-1. Emits `Exploded { source, point, radius }` (C ABI `MYTHIC_EVENT_EXPLODED`).
+1. Emits `Exploded { source, point, radius, accessory }` (C ABI `MYTHIC_EVENT_EXPLODED`, the firing accessory definition in `detail`).
 2. Every living character whose torso (`TORSO_HEIGHT` above the feet) is within the radius takes the scaled damage through `apply_damage`, with the owner as source. Under Mythic's harm rules that is never the thrower or its allies, unlike Kotlin, where grenades hurt everyone.
 3. Each body hurt is wounded at its torso, along the direction away from the blast.
 

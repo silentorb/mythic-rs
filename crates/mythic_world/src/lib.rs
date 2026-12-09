@@ -41,6 +41,8 @@ pub struct Missile {
 	pub blast: Option<Blast>,
 	/// Came to rest on level geometry: it waits for its fuse.
 	pub resting: bool,
+	/// The accessory definition that fired it (for presentation), if any.
+	pub accessory: Option<usize>,
 }
 
 /// A hazard zone: while it lasts it re-applies `status` to living characters within

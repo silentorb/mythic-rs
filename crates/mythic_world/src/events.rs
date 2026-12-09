@@ -41,9 +41,11 @@ pub enum SimEvent {
 	},
 	/// The sim removed a body (corpse expiry); the host frees its node.
 	BodyRemoved { body: BodyId },
+	/// `character` used accessory `accessory` (an instance) of definition `definition`.
 	Activated {
 		character: CharacterId,
 		accessory: AccessoryId,
+		definition: usize,
 		kind: ActivationKind,
 	},
 	/// A recipient effect (raycast or area) landed: `source` used accessory definition
@@ -53,14 +55,16 @@ pub enum SimEvent {
 		target: CharacterId,
 		accessory: usize,
 	},
-	/// A blast missile detonated at `point` (radius `radius` m), owned by `source`.
+	/// A blast missile detonated at `point` (radius `radius` m), owned by `source` and fired
+	/// by accessory definition `accessory`.
 	Exploded {
 		source: CharacterId,
 		point: Vector3,
 		radius: f32,
+		accessory: Option<usize>,
 	},
-	/// A missile hit something at `point` and is gone.
-	MissileImpact { point: Vector3 },
+	/// A missile fired by accessory definition `accessory` hit something at `point`.
+	MissileImpact { point: Vector3, accessory: Option<usize> },
 	/// An attack (melee or missile) hit `target` at `point` and dealt damage: a wound worth
 	/// a blood effect. `direction` is the blow's unit direction of travel. Other damage
 	/// (debug, and future minor sources) emits only `Damaged`.

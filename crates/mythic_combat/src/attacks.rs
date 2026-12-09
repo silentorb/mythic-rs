@@ -17,12 +17,14 @@ use crate::services::{Hit, PhysicsQuery, PhysicsResult, Purpose, QueryShape, Sec
 /// Start an attack `kind` by `attacker` (acting through `body`) along `aim`. Melee
 /// queues a sphere overlap of radius `range / 2` centred `range / 2` along the aim, or,
 /// with an arc, of radius `range` at the aim origin, filtered to the horizontal sector
-/// around the aim's heading when resolved; a missile launches from the aim origin.
-/// Other kinds do nothing here.
+/// around the aim's heading when resolved; a missile launches from the aim origin, tagged
+/// with `accessory` (the definition used). Other kinds do nothing here.
+#[allow(clippy::too_many_arguments)]
 pub fn dispatch(
 	world: &mut World,
 	attacker: CharacterId,
 	body: Option<BodyId>,
+	accessory: Option<usize>,
 	kind: EffectKind,
 	aim: Aim,
 	queries: &mut Vec<PhysicsQuery>,
@@ -84,6 +86,7 @@ pub fn dispatch(
 					gravity,
 					fuse,
 					blast,
+					accessory,
 				},
 			);
 		}
@@ -182,7 +185,10 @@ pub fn resolve(
 			Purpose::MissileSegment(missile) => {
 				let Some(hit) = hits.next() else { continue };
 				let Some(index) = world.missiles.iter().position(|m| m.id == missile) else { continue };
-				events.push(SimEvent::MissileImpact { point: hit.point });
+				events.push(SimEvent::MissileImpact {
+					point: hit.point,
+					accessory: world.missiles[index].accessory,
+				});
 				if world.missiles[index].blast.is_some() {
 					// A blast missile hitting level geometry with fuse left rests there;
 					// otherwise (a body, or no fuse left) it detonates at the hit.

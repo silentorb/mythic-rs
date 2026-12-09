@@ -272,6 +272,7 @@ fn sword_swing_damages_an_enemy_in_front_next_step() {
 	assert!(events.contains(&SimEvent::Activated {
 		character: a.hero,
 		accessory: a.sim.world.character(a.hero).unwrap().accessories[1].id, // the sword
+		definition: a.sim.world.character(a.hero).unwrap().accessories[1].definition,
 		kind: ActivationKind::Melee,
 	}));
 	assert_eq!(a.sim.queries().len(), 1);
@@ -364,7 +365,7 @@ fn missile_hit_wounds_at_the_impact_along_its_flight() {
 	a.step(Some(shoot), false);
 	let events = a.run(0.6, false);
 	let impact = events.iter().find_map(|e| match *e {
-		SimEvent::MissileImpact { point } => Some(point),
+		SimEvent::MissileImpact { point, .. } => Some(point),
 		_ => None,
 	});
 	let wounds = wounds(&events, monster);
@@ -403,12 +404,17 @@ fn missiles_fly_hit_and_kill() {
 	let mut shoot = a.input();
 	shoot.use_primary = CategoryMask::of(&[RANGED]);
 	let events = a.step(Some(shoot), false);
-	assert!(events.iter().any(|e| matches!(e, SimEvent::Activated { kind: ActivationKind::Missile, .. })));
+	let wand = events.iter().find_map(|e| match e {
+		SimEvent::Activated { kind: ActivationKind::Missile, definition, .. } => Some(*definition),
+		_ => None,
+	});
+	assert!(wand.is_some());
 	assert_eq!(a.sim.missiles().len(), 1);
+	assert_eq!(a.sim.missiles()[0].accessory, wand, "the missile names the accessory that fired it");
 	// 20 m/s over 10 m (less the capsule radius): about half a second.
 	let events = a.run(0.6, false);
 	assert!(a.sim.missiles().is_empty());
-	assert!(events.iter().any(|e| matches!(e, SimEvent::MissileImpact { .. })));
+	assert!(events.iter().any(|e| matches!(e, SimEvent::MissileImpact { accessory, .. } if *accessory == wand)));
 	assert_eq!(a.health(monster), 80.0);
 	// Four more (0.4 s cooldown, 10 stamina each) kill it.
 	let mut kill_events = Vec::new();
@@ -438,7 +444,7 @@ fn walls_stop_missiles_without_damage() {
 	let events = a.run(1.0, false);
 	assert!(a.sim.missiles().is_empty());
 	let impact = events.iter().find_map(|e| match e {
-		SimEvent::MissileImpact { point } => Some(*point),
+		SimEvent::MissileImpact { point, .. } => Some(*point),
 		_ => None,
 	});
 	assert!(impact.is_some_and(|p| (p.y - 5.0).abs() < 0.1), "{impact:?}");
@@ -1066,7 +1072,11 @@ fn grenades_arc_rest_on_the_floor_then_explode_with_falloff() {
 	a.ground = true;
 	let (ally, _) = a.spawn("ally", 1.0, 1.0, false);
 	let events = a.press(GRENADE);
-	assert!(events.iter().any(|e| matches!(e, SimEvent::Activated { kind: ActivationKind::Missile, .. })));
+	let grenade = events.iter().find_map(|e| match e {
+		SimEvent::Activated { kind: ActivationKind::Missile, definition, .. } => Some(*definition),
+		_ => None,
+	});
+	assert!(grenade.is_some());
 	// It arcs up and comes down onto the floor, then waits.
 	let mut landed = None;
 	for _ in 0..(2.5 / DT) as u32 {
@@ -1085,7 +1095,8 @@ fn grenades_arc_rest_on_the_floor_then_explode_with_falloff() {
 	let _ = near_body;
 	let events = a.run(2.0, false);
 	assert!(a.sim.missiles().is_empty());
-	assert!(events.iter().any(|e| matches!(e, SimEvent::Exploded { source, radius, .. } if *source == a.hero && *radius == 4.0)));
+	assert!(events.iter().any(|e| matches!(e, SimEvent::Exploded { source, radius, accessory, .. }
+		if *source == a.hero && *radius == 4.0 && *accessory == grenade)));
 	// Falloff 0.5^(d/4): the near one (torso 0.9 m above the blast) loses about 34.8, the
 	// one 2 m out (about 2.19 m) about 27.4; outside the radius nothing.
 	let lost = |c| 100.0 - a.health(c);

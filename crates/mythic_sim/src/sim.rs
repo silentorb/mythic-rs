@@ -678,6 +678,7 @@ fn activate(
 	out.events.push(SimEvent::Activated {
 		character,
 		accessory,
+		definition,
 		kind: activation,
 	});
 	let recipient = definitions.accessories[definition].effects[effect].recipient;
@@ -740,7 +741,7 @@ fn activate(
 	let applied = match recipient {
 		Recipient::Holder => {
 			let Some(aim) = aim else { return };
-			attacks::dispatch(world, character, Some(body), kind, aim, out.queries, out.pending);
+			attacks::dispatch(world, character, Some(body), Some(definition), kind, aim, out.queries, out.pending);
 			Ok(())
 		}
 		Recipient::Area { range } => {

@@ -49,7 +49,7 @@ Missiles are points: there is no radius. The presentation sphere is cosmetic.
 
 At the start of each step, `attacks::resolve` matches the stored results to last step's pending purposes:
 
-- **Missile segment**: the first result removes the missile, pushes `MissileImpact { point }`, and damages the hit body's character if it is a living body. A world hit does no damage. No result: the missile flies on.
+- **Missile segment**: the first result removes the missile, pushes `MissileImpact { point, accessory }` (the firing accessory definition), and damages the hit body's character if it is a living body. A world hit does no damage. No result: the missile flies on.
 - **Blast missile segment**: a body hit detonates at the hit; a world hit rests the missile there while its fuse lasts, else detonates ([hazards](hazards.md)).
 - **Aimed zone** (`Purpose::PlaceZone`): the zone is placed at the first hit, or at the ray's end with no result.
 - **Raycast effect** (`Purpose::Raycast`): the first result, if it is a living body, receives the used recipient effect when it meets the effect's conditions, and pushes `Affected` ([recipients](accessories.md#recipients-and-conditions)). It does no damage. A world hit, or no result, does nothing.
@@ -111,6 +111,12 @@ While dead or a corpse:
 - `Sim::player_view(player) -> Option<PlayerView>`: `{ character, health, health_max, stamina, stamina_max, alive, respawn_in, categories[8] { definition, cooldown fraction }, category_count, wielded (definition index), hidden }`. `Sim::is_hidden(character)` tells whether any character holds a [`hidden` status](statuses.md). The cooldown fraction is the largest `remaining / cooldown` over the category's active accessory's activated effects ([action categories](action-categories.md#views)).
 - `Sim::queue_damage(character, amount)`: sourceless, untyped damage at the next step start (automation and debug).
 
+Through the C ABI (`include/mythic.h`), hosts present per definition:
+
+- `mythic_sim_body_view` (`MythicBodyView`: character, alive, corpse, health, hidden, `definition_index`) and `BODY_SPAWNED` (`detail` = the character's definition index, `MYTHIC_NO_DEFINITION` when unknown) name the character definition; `mythic_sim_character_definition_id` maps the index to its id (e.g. `"wanderer"`), as `mythic_sim_accessory_definition_id` does for accessories.
+- `Activated { character, accessory, definition, kind }`: the used accessory's instance and definition. `MYTHIC_EVENT_ACTIVATED` carries the definition index in `other_id`, the user's body in `body_id` and the kind in `detail`.
+- Each missile carries the accessory definition that fired it (`Missile.accessory`, set by `attacks::dispatch`): `MythicMissileView.accessory_index` (-1 for none), and `detail` of `MYTHIC_EVENT_MISSILE_IMPACT` and `MYTHIC_EVENT_EXPLODED` (`MYTHIC_NO_DEFINITION` for none).
+
 ## Testing
 
 Unit tests (`cargo test -p mythic_combat -p mythic_ai -p mythic_sim`; the whole-step tests use fixture characters from a snapshot of Marloth's `data/`):
@@ -123,7 +129,7 @@ Unit tests (`cargo test -p mythic_combat -p mythic_ai -p mythic_sim`; the whole-
   - the sword slash strikes both sides of its 120° arc but not beside, behind or beyond reach
   - a held primary reactivates the step its cooldown ends
   - a sword hit wounds on the torso surface facing the attacker, along the swing; a missile hit wounds at its impact along its flight; sourceless damage does not wound
-  - missiles hit and kill; walls stop them without damage; unanswered missiles expire at their range
+  - missiles hit and kill, carrying the accessory that fired them to the missile view and the impact; walls stop them without damage; unanswered missiles expire at their range
   - unknown results are counted
   - a dead player idles and cannot act, then respawns at its spawn
   - `player_view` categories, wielded accessory and cooldowns

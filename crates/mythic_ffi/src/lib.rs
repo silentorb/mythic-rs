@@ -100,6 +100,8 @@ pub struct MythicSim {
     inner: Sim,
     /// Accessory definition ids as C strings (index = definition index), rebuilt on load.
     accessory_ids: Vec<CString>,
+    /// Character definition ids as C strings (index = definition index), rebuilt on load.
+    character_ids: Vec<CString>,
     /// Damage type ids as C strings (index = `DamageTypeId`), rebuilt on load.
     damage_type_ids: Vec<CString>,
     /// Action category ids as C strings (index = `ActionCategoryId`), rebuilt on load.
@@ -115,6 +117,7 @@ pub unsafe extern "C" fn mythic_sim_create(out_sim: *mut *mut MythicSim) -> c_in
     *out_sim = Box::into_raw(Box::new(MythicSim {
         inner: Sim::new(),
         accessory_ids: Vec::new(),
+        character_ids: Vec::new(),
         damage_type_ids: Vec::new(),
         action_category_ids: Vec::new(),
     }));
@@ -503,9 +506,15 @@ impl From<&SimEvent> for MythicEvent {
                 out.detail = damage_type.map_or(MYTHIC_DAMAGE_UNTYPED, |t| u32::from(t.0));
                 out.amount = amount as f32;
             }
-            SimEvent::Exploded { source, point, radius } => {
+            SimEvent::Exploded {
+                source,
+                point,
+                radius,
+                accessory,
+            } => {
                 out.kind = MYTHIC_EVENT_EXPLODED;
                 out.other_id = source.0;
+                out.detail = definition_detail(accessory);
                 out.amount = radius;
                 out.pose.x = point.x;
                 out.pose.y = point.y;
@@ -553,20 +562,22 @@ impl From<&SimEvent> for MythicEvent {
             }
             SimEvent::Activated {
                 character,
-                accessory,
+                definition,
                 kind,
+                ..
             } => {
                 out.kind = MYTHIC_EVENT_ACTIVATED;
                 out.character_id = character.0;
-                out.other_id = accessory.0;
+                out.other_id = definition as u32;
                 out.detail = match kind {
                     ActivationKind::Melee => MYTHIC_ACTIVATION_MELEE,
                     ActivationKind::Missile => MYTHIC_ACTIVATION_MISSILE,
                     ActivationKind::Other => MYTHIC_ACTIVATION_OTHER,
                 };
             }
-            SimEvent::MissileImpact { point } => {
+            SimEvent::MissileImpact { point, accessory } => {
                 out.kind = MYTHIC_EVENT_MISSILE_IMPACT;
+                out.detail = definition_detail(accessory);
                 out.pose.x = point.x;
                 out.pose.y = point.y;
                 out.pose.z = point.z;
@@ -607,17 +618,53 @@ pub unsafe extern "C" fn mythic_sim_events(
     EVENT_BUF.with(|buf| {
         let mut b = buf.borrow_mut();
         b.clear();
-        b.extend((*sim).inner.events().iter().map(MythicEvent::from));
+        let inner = &(*sim).inner;
+        b.extend(inner.events().iter().map(|e| host_event(inner, e)));
         *out_events = b.as_ptr();
         *out_count = b.len();
     });
     STATUS_OK
 }
 
+/// `MythicEvent::from`, plus what only the sim knows: `BODY_SPAWNED` carries the character's
+/// definition index in `detail` (`MYTHIC_NO_DEFINITION` when unknown).
+fn host_event(sim: &Sim, event: &SimEvent) -> MythicEvent {
+    let mut out = MythicEvent::from(event);
+    match event {
+        SimEvent::BodySpawned { character, .. } => {
+            out.detail = definition_detail(character_definition_index(sim, *character));
+        }
+        SimEvent::Activated { character, .. } => {
+            out.body_id = sim.world.character(*character).and_then(|c| c.body).map_or(0, |b| b.0);
+        }
+        _ => {}
+    }
+    out
+}
+
+/// `MythicEvent.detail` when an event has no definition.
+pub const MYTHIC_NO_DEFINITION: u32 = u32::MAX;
+
+fn definition_detail(index: Option<usize>) -> u32 {
+    index.map_or(MYTHIC_NO_DEFINITION, |i| i as u32)
+}
+
+fn view_index(index: Option<usize>) -> i32 {
+    index.map_or(-1, |i| i as i32)
+}
+
+/// Index into the character definitions of `character`'s definition.
+fn character_definition_index(sim: &Sim, character: CharacterId) -> Option<usize> {
+    let definition = &sim.world.character(character)?.definition;
+    sim.definitions.as_ref()?.characters.iter().position(|d| &d.id == definition)
+}
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct MythicMissileView {
     pub missile_id: u32,
+    /// The accessory definition that fired it, -1 if none.
+    pub accessory_index: i32,
     pub x: f32,
     pub y: f32,
     pub z: f32,
@@ -632,6 +679,8 @@ pub struct MythicZoneView {
     pub zone_id: u32,
     /// The character whose effect placed it.
     pub owner_id: u32,
+    /// The accessory definition that placed it.
+    pub accessory_index: i32,
     pub x: f32,
     pub y: f32,
     pub z: f32,
@@ -657,6 +706,7 @@ pub unsafe extern "C" fn mythic_sim_zones(
         b.extend((*sim).inner.zones().iter().map(|z| MythicZoneView {
             zone_id: z.id.0,
             owner_id: z.owner.0,
+            accessory_index: view_index(Some(z.accessory)),
             x: z.position.x,
             y: z.position.y,
             z: z.position.z,
@@ -739,6 +789,7 @@ pub unsafe extern "C" fn mythic_sim_missiles(
         b.clear();
         b.extend((*sim).inner.missiles().iter().map(|m| MythicMissileView {
             missile_id: m.id.0,
+            accessory_index: view_index(m.accessory),
             x: m.position.x,
             y: m.position.y,
             z: m.position.z,
@@ -832,9 +883,11 @@ pub struct MythicBodyView {
     pub health_max: f32,
     /// The character is hidden from enemies (a held `hidden` status).
     pub hidden: u32,
+    /// The character's definition (`mythic_sim_character_definition_id`), -1 if unknown.
+    pub definition_index: i32,
 }
 
-/// A body's character state (automation and debug).
+/// A body's character state (presentation, automation and debug).
 #[no_mangle]
 pub unsafe extern "C" fn mythic_sim_body_view(
     sim: *const MythicSim,
@@ -867,8 +920,26 @@ pub unsafe extern "C" fn mythic_sim_body_view(
             .flatten()
             .unwrap_or(0.0) as f32,
         hidden: u32::from(sim.is_hidden(character.id)),
+        definition_index: character_definition_index(sim, character.id).map_or(-1, |i| i as i32),
     };
     STATUS_OK
+}
+
+/// Character definition id (e.g. "wanderer") for a definition index from a body view or a
+/// `BODY_SPAWNED` event; NULL when out of range. Valid while the sim lives and its
+/// definitions are unchanged.
+#[no_mangle]
+pub unsafe extern "C" fn mythic_sim_character_definition_id(
+    sim: *const MythicSim,
+    index: i32,
+) -> *const c_char {
+    if sim.is_null() || index < 0 {
+        return ptr::null();
+    }
+    let sim = &*sim;
+    sim.character_ids
+        .get(index as usize)
+        .map_or(ptr::null(), |id| id.as_ptr())
 }
 
 /// Accessory definition id (e.g. "sword") for a definition index from a view; NULL when out
@@ -1075,6 +1146,17 @@ pub unsafe extern "C" fn mythic_sim_load_definitions(
                     d.accessories
                         .iter()
                         .map(|a| CString::new(a.id.as_str()).unwrap_or_default())
+                        .collect()
+                })
+                .unwrap_or_default();
+            sim.character_ids = sim
+                .inner
+                .definitions
+                .as_ref()
+                .map(|d| {
+                    d.characters
+                        .iter()
+                        .map(|c| CString::new(c.id.as_str()).unwrap_or_default())
                         .collect()
                 })
                 .unwrap_or_default();
@@ -1384,10 +1466,25 @@ mod tests {
             source: CharacterId(4),
             point: Vector3::new(1.0, 2.0, 3.0),
             radius: 5.0,
+            accessory: Some(3),
         });
         assert_eq!(event.kind, MYTHIC_EVENT_EXPLODED);
-        assert_eq!((event.other_id, event.amount), (4, 5.0));
+        assert_eq!((event.other_id, event.amount, event.detail), (4, 5.0, 3));
         assert_eq!((event.pose.x, event.pose.y, event.pose.z), (1.0, 2.0, 3.0));
+    }
+
+    #[test]
+    fn missile_impact_names_its_accessory() {
+        let event = MythicEvent::from(&SimEvent::MissileImpact {
+            point: Vector3::new(1.0, 2.0, 3.0),
+            accessory: Some(2),
+        });
+        assert_eq!((event.kind, event.detail), (MYTHIC_EVENT_MISSILE_IMPACT, 2));
+        let none = MythicEvent::from(&SimEvent::MissileImpact {
+            point: Vector3::ZERO,
+            accessory: None,
+        });
+        assert_eq!(none.detail, MYTHIC_NO_DEFINITION);
     }
 
     #[test]
@@ -1399,6 +1496,63 @@ mod tests {
         });
         assert_eq!(event.kind, MYTHIC_EVENT_AFFECTED);
         assert_eq!((event.character_id, event.other_id, event.detail), (5, 2, 3));
+    }
+
+    #[test]
+    fn bodies_name_their_character_definition() {
+        let fixture = mythic_definitions::shipped_documents();
+        let names: Vec<CString> = fixture.iter().map(|d| CString::new(d.name).unwrap()).collect();
+        let documents: Vec<MythicDataDocument> = fixture
+            .iter()
+            .zip(&names)
+            .map(|(d, name)| MythicDataDocument {
+                name: name.as_ptr(),
+                bytes: d.bytes.as_ptr(),
+                len: d.bytes.len(),
+            })
+            .collect();
+        unsafe {
+            let mut sim: *mut MythicSim = ptr::null_mut();
+            assert_eq!(mythic_sim_create(&mut sim), STATUS_OK);
+            assert_eq!(mythic_sim_load_definitions(sim, documents.as_ptr(), documents.len()), STATUS_OK);
+            let spitter = CString::new("spitter").unwrap();
+            let mut character = 0u32;
+            assert_eq!(mythic_sim_create_character(sim, spitter.as_ptr(), &mut character), STATUS_OK);
+            let pose = MythicPose { x: 1.0, y: 2.0, z: 0.0, yaw: 0.0, pitch: 0.0 };
+            let mut body = 0u32;
+            assert_eq!(mythic_sim_spawn_body(sim, character, &pose, &mut body), STATUS_OK);
+            let mut view = std::mem::zeroed::<MythicBodyView>();
+            assert_eq!(mythic_sim_body_view(sim, body, &mut view), STATUS_OK);
+            let id = mythic_sim_character_definition_id(sim, view.definition_index);
+            assert_eq!(std::ffi::CStr::from_ptr(id).to_str(), Ok("spitter"));
+            assert!(mythic_sim_character_definition_id(sim, -1).is_null());
+            assert!(mythic_sim_character_definition_id(sim, 99).is_null());
+
+            let spawned = host_event(
+                &(*sim).inner,
+                &SimEvent::BodySpawned { body: BodyId(body), character: CharacterId(character), pose: Pose::default() },
+            );
+            assert_eq!(spawned.kind, MYTHIC_EVENT_BODY_SPAWNED);
+            assert_eq!(spawned.detail, view.definition_index as u32);
+            let unknown = host_event(
+                &(*sim).inner,
+                &SimEvent::BodySpawned { body: BodyId(body), character: CharacterId(999), pose: Pose::default() },
+            );
+            assert_eq!(unknown.detail, MYTHIC_NO_DEFINITION);
+
+            // ACTIVATED names the accessory definition and the user's body.
+            let activated = host_event(
+                &(*sim).inner,
+                &SimEvent::Activated {
+                    character: CharacterId(character),
+                    accessory: mythic_ids::AccessoryId(1),
+                    definition: 4,
+                    kind: ActivationKind::Melee,
+                },
+            );
+            assert_eq!((activated.kind, activated.other_id, activated.body_id), (MYTHIC_EVENT_ACTIVATED, 4, body));
+            mythic_sim_destroy(sim);
+        }
     }
 
     #[test]

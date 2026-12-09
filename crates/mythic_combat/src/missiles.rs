@@ -34,6 +34,8 @@ pub struct Launch {
 	pub gravity: f32,
 	pub fuse: Option<f32>,
 	pub blast: Option<Blast>,
+	/// The accessory definition firing it.
+	pub accessory: Option<usize>,
 }
 
 impl Launch {
@@ -59,6 +61,7 @@ impl Launch {
 			gravity: 0.0,
 			fuse: None,
 			blast: None,
+			accessory: None,
 		}
 	}
 }
@@ -94,6 +97,7 @@ pub fn launch(world: &mut World, launch: Launch) -> MissileId {
 		fuse_remaining: launch.blast.and(launch.fuse),
 		blast: launch.blast,
 		resting: false,
+		accessory: launch.accessory,
 	});
 	id
 }
@@ -177,6 +181,7 @@ pub fn detonate(
 		source: missile.owner,
 		point,
 		radius: blast.radius,
+		accessory: missile.accessory,
 	});
 	let mut hits: Vec<(CharacterId, Vector3, f32)> = world
 		.bodies
